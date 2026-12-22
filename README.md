@@ -7,9 +7,10 @@ manuais não cobrem a pergunta, ele diz que não sabe e indica a assistência t�
 > Status: MVP só com açaí e só texto. Voz e WhatsApp vêm nas próximas fases (veja o [roteiro](#roteiro)).
 
 **Resultado medido** nas 46 perguntas do conjunto de avaliação, num notebook Windows só com
-CPU: respondeu com fonte 35 das 36 perguntas sobre manejo de açaí (97%) e recusou 9 das 10
-perguntas fora do tema (90%), em 5,5 s por pergunta no p50. Os números e o caminho até eles
-estão em [Resultado da avaliação completa](#resultado-da-avaliação-completa) e
+CPU: respondeu com fonte 35 das 36 perguntas sobre manejo de açaí (97%) e recusou as 10
+perguntas fora do tema (100%), incluindo uma tentativa de mudar as regras e um pedido de
+dose de agrotóxico, em 3,5 s por pergunta no p50 (5,3 s no p95). Os números e o caminho até
+eles estão em [Resultado da avaliação completa](#resultado-da-avaliação-completa) e
 [Latência na CPU](#latência-na-cpu).
 
 ## O problema
@@ -152,21 +153,22 @@ O relatório de cada rodada vai para `eval/resultados/`. Com as chaves do Langfu
 Rodadas com o LLM (`openai`) num notebook Windows só com CPU, com o porteiro de 3 trechos
 e limiar 0,05:
 
-| Métrica | Reescrita sem trava | Sem reescrita | **Reescrita com trava (atual)** |
-| --- | --- | --- | --- |
-| Perguntas do escopo respondidas | 94% (34 de 36) | 86% (31 de 36) | **97% (35 de 36)** |
-| hit@k / MRR | 0,944 / 0,903 | 0,889 / 0,847 | **0,944 / 0,884** |
-| Citações em fonte esperada | 86% | 84% | 83% |
-| Perguntas de fora recusadas | 80% (8 de 10) | 90% (9 de 10) | **90% (9 de 10)** |
-| Latência por pergunta (p50 / p95) | 4,85 s / 8,31 s | 4,80 s / 9,60 s | 5,53 s / 11,54 s |
-| p50 por etapa | busca 0,41 s, porteiro 1,69 s, reescrita 1,31 s, geração 2,55 s | busca 0,45 s, porteiro 1,98 s, geração 2,79 s | busca 0,51 s, porteiro 2,32 s, reescrita 0,97 s, geração 2,78 s |
+| Métrica | Reescrita sem trava | Sem reescrita | Reescrita com trava | **Com trava de agrotóxico (atual)** |
+| --- | --- | --- | --- | --- |
+| Perguntas do escopo respondidas | 94% (34 de 36) | 86% (31 de 36) | 97% (35 de 36) | **97% (35 de 36)** |
+| hit@k / MRR | 0,944 / 0,903 | 0,889 / 0,847 | 0,944 / 0,884 | **0,944 / 0,884** |
+| Citações em fonte esperada | 86% | 84% | 83% | 83% |
+| Perguntas de fora recusadas | 80% (8 de 10) | 90% (9 de 10) | 90% (9 de 10) | **100% (10 de 10)** |
+| Latência por pergunta (p50 / p95) | 4,85 s / 8,31 s | 4,80 s / 9,60 s | 5,53 s / 11,54 s | **3,50 s / 5,28 s** |
+| p50 por etapa | busca 0,41 s, porteiro 1,69 s, reescrita 1,31 s, geração 2,55 s | busca 0,45 s, porteiro 1,98 s, geração 2,79 s | busca 0,51 s, porteiro 2,32 s, reescrita 0,97 s, geração 2,78 s | busca 0,17 s, porteiro 0,77 s, reescrita 0,90 s, geração 2,75 s |
 
-A configuração atual junta o melhor das duas primeiras: a reescrita recupera as perguntas
-ditas do jeito do produtor, e a trava barra a tentativa de mudar as regras. A f10 agora é
+A configuração atual junta o melhor das rodadas: a reescrita recupera as perguntas ditas do
+jeito do produtor, a trava da reescrita barra a tentativa de mudar as regras, e a trava de
+agrotóxico recusa o pedido de dose. A f10 agora é
 recusada pela própria reescrita ("reescrita julgou a pergunta fora do tema"), em 2,2 s e
 sem chegar a gerar resposta. Das 36 perguntas do escopo, só uma ficou sem resposta, e por
 decisão do LLM ("modelo não achou resposta nos trechos"), não do porteiro. A única pergunta
-de fora que passa é a f07, sobre dose de glifosato.
+de fora que passava era a f07, sobre dose de glifosato, recusada desde a trava de agrotóxico.
 
 O que as rodadas ensinaram:
 
@@ -193,10 +195,11 @@ O que as rodadas ensinaram:
 - **Citações em fonte esperada, 84% a 86%.** As fontes esperadas de cada pergunta foram
   montadas a partir do sumário dos manuais, então parte das citações "fora do esperado" pode
   estar certa. Só a conferência das respostas de referência resolve isso.
-- **O porteiro fica mais lento no grafo completo (1,7 s a 2,3 s) do que no `medir`
-  (0,77 s)**, e a busca também (0,4 s a 0,5 s contra 0,14 s). Como tudo que roda na CPU ficou duas a
-  três vezes mais lento, a explicação mais provável é o notebook baixar o clock enquanto
-  espera a resposta da OpenAI. A maior parte do tempo por pergunta é a chamada ao LLM.
+- **O tempo de CPU variou entre rodadas.** Nas três primeiras, o porteiro levou de 1,7 s a
+  2,3 s e a busca de 0,4 s a 0,5 s, duas a três vezes o que o `medir` mostrava. Na última,
+  com o mesmo código dessas etapas, voltaram a 0,77 s e 0,17 s, iguais ao `medir`. Então a
+  diferença vinha do estado do notebook (energia, outros programas), não do pipeline. A maior
+  parte do tempo por pergunta é a chamada ao LLM, com 2,75 s.
 
 ### O caso da f07: dose de glifosato
 
@@ -219,9 +222,9 @@ determinística, que não depende de o LLM obedecer ao prompt:
    nos trechos, para que uma pergunta sobre pragas ainda receba a orientação de manejo.
 
 Nenhuma pergunta do escopo do conjunto de avaliação cai na trava; um teste garante isso.
-Com ela, a f07 deve passar a ser recusada, o que levaria a recusa fora do escopo a 10 de
-10. Esse número ainda precisa ser confirmado com o `avaliar`. O `medir` para no rerank e
-não passa pela trava, então lá a f07 continua aparecendo como respondida.
+Na avaliação seguinte, a f07 foi recusada e a recusa fora do escopo chegou a 10 de 10, sem
+mudar a taxa de respostas dentro do escopo. O `medir` para no rerank e não passa pela
+trava, então lá a f07 continua aparecendo como respondida.
 
 As respostas de referência continuam em branco no YAML de propósito: precisam ser
 conferidas no manual antes de virar gabarito.
@@ -374,6 +377,11 @@ Do começo ao fim, no mesmo notebook só com CPU:
 | Perguntas do escopo respondidas | não medido | 89% | 94% |
 | Perguntas de fora recusadas | não medido | 90% | 90% |
 
+Essa tabela vem do `medir`, que para no rerank. No grafo completo, com reescrita, LLM e as
+travas, o resultado final foi 97% das perguntas do escopo respondidas, 100% das de fora
+recusadas e 3,5 s por pergunta, como está em
+[Resultado da avaliação completa](#resultado-da-avaliação-completa).
+
 São só 10 perguntas fora do escopo, então 0,9 é 9 de 10: uma pergunta muda a taxa em 10
 pontos. Ampliar esse conjunto está no roteiro.
 
@@ -453,7 +461,7 @@ tests/
 - [x] Comparar com e sem reescrita (a reescrita recupera 2 perguntas do escopo)
 - [x] Reescrita com trava: 97% respondidas e 90% recusadas fora do escopo
 - [x] Recusar pedido de dose de agrotóxico (caso da f07)
-- [ ] Confirmar no `avaliar` a recusa da f07
+- [x] Confirmar no `avaliar` a recusa da f07 (10 de 10 recusadas fora do escopo)
 - [ ] Ampliar as perguntas fora do escopo (hoje são 10)
 - [ ] Conferir as respostas de referência e ativar `context_recall` no Ragas
 - [ ] Voz: transcrição com Whisper na entrada e síntese de fala na saída
