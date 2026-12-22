@@ -10,7 +10,7 @@ from rag_acai.evaluation.bench import (
 from rag_acai.evaluation.dataset import EvalItem
 from rag_acai.evaluation.metrics import ItemResult, percentile, summarize
 from rag_acai.graph.build import add_timings
-from rag_acai.retrieval.rerank import DenseScoreGate, FastEmbedReranker
+from rag_acai.retrieval.rerank import DenseScoreGate, FastEmbedReranker, RerankerGate
 from rag_acai.retrieval.store import ScoredDocument
 from tests.conftest import SYNTHETIC_CORPUS, OverlapReranker
 
@@ -154,14 +154,76 @@ def test_bench_with_dense_gate_and_threshold_suggestion(index, glossary):
     assert best["hit_at_k"] == 1.0 and best["abstencao_fora"] == 1.0
 
 
-def test_default_settings_use_dense_gate_without_loading_models():
+class FakeFastEmbedReranker(OverlapReranker):
+    """Ocupa o lugar do FastEmbedReranker sem baixar modelo; conta os pares pontuados."""
+
+    pairs = 0
+
+    def __init__(self, model_name="fake", max_chars=600, batch_size=8, threads=None):
+        self.max_chars = max_chars
+
+    def rerank(self, query, docs, top_n):
+        FakeFastEmbedReranker.pairs += len(docs)
+        return super().rerank(query, docs, top_n)
+
+
+def test_relevance_modes_from_settings(monkeypatch):
+    import rag_acai.retrieval.rerank as rerank_module
     from rag_acai.config import Settings
     from rag_acai.service import make_relevance
 
-    reranker, threshold = make_relevance(Settings(_env_file=None))
+    monkeypatch.setattr(rerank_module, "FastEmbedReranker", FakeFastEmbedReranker)
+    base = Settings(_env_file=None)
 
-    assert isinstance(reranker, DenseScoreGate)
-    assert threshold == Settings(_env_file=None).min_dense_score
+    gate, threshold = make_relevance(base)
+    assert isinstance(gate, RerankerGate) and gate.gate_k == base.gate_k
+    assert threshold == base.min_relevance
+
+    full, _ = make_relevance(Settings(_env_file=None, reranker_mode="completo"))
+    assert isinstance(full, FakeFastEmbedReranker)
+
+    dense, dense_threshold = make_relevance(Settings(_env_file=None, reranker_model="nenhum"))
+    assert isinstance(dense, DenseScoreGate)
+    assert dense_threshold == base.min_dense_score
+
+
+def test_gate_scores_only_first_passages_and_keeps_rrf_order(index):
+    inner = SpyReranker()
+    gate = RerankerGate(inner, gate_k=2)
+    docs = index.search("desbaste da touceira estipes", k=5)
+
+    ranked = gate.rerank("Quais estipes retirar no desbaste da touceira?", docs, top_n=4)
+
+    assert inner.seen == [2]  # o cross-encoder viu só 2 pares
+    assert [r.document for r in ranked] == [d.document for d in docs[:4]]
+    assert len({r.score for r in ranked}) == 1  # todos com o score do porteiro
+
+
+def test_gate_lets_all_or_none_through_the_graph_threshold(make_graph, index, glossary):
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from rag_acai.graph.build import RagDeps, build_graph
+
+    def graph_with_gate():
+        deps = RagDeps(
+            index=index,
+            reranker=RerankerGate(OverlapReranker(), gate_k=1),
+            glossary=glossary,
+            llm=FakeListChatModel(responses=["Retire os estipes velhos [1]."]),
+            retrieve_k=10,
+            rerank_top_n=3,
+            min_relevance=0.3,
+            max_rewrites=0,
+        )
+        return build_graph(deps)
+
+    answered = graph_with_gate().invoke(
+        {"question": "Quais estipes retirar no desbaste da touceira?"}
+    )
+    refused = graph_with_gate().invoke({"question": "Qual o preço do dólar hoje?"})
+
+    assert answered["status"] == "answered" and len(answered["context"]) == 3
+    assert refused["status"] == "abstained" and refused["context"] == []
 
 
 def test_medir_command_runs_dense_sweep_and_suggests(index, monkeypatch, tmp_path, capsys):
@@ -184,3 +246,27 @@ def test_medir_command_runs_dense_sweep_and_suggests(index, monkeypatch, tmp_pat
     assert code == 0
     assert "Limiar denso sugerido: MIN_DENSE_SCORE=0.3" in out
     assert list((tmp_path / "eval" / "resultados").glob("latencia-*.md"))
+
+
+def test_medir_compares_gate_with_full_rerank(index, monkeypatch, tmp_path, capsys):
+    import shutil
+
+    import rag_acai.cli as cli
+    import rag_acai.retrieval.rerank as rerank_module
+    import rag_acai.service as service
+    from rag_acai.config import PROJECT_ROOT
+
+    (tmp_path / "eval").mkdir()
+    shutil.copy(PROJECT_ROOT / "eval" / "perguntas.yaml", tmp_path / "eval" / "perguntas.yaml")
+    monkeypatch.setattr(cli, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(service, "make_index", lambda settings: index)
+    monkeypatch.setattr(rerank_module, "FastEmbedReranker", FakeFastEmbedReranker)
+
+    code = cli.main(
+        ["medir", "--rerankers", "fake", "--porteiro", "1,2", "--candidatos", "8", "--limite", "3"]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "porteiro 1: fake" in out and "porteiro 2: fake" in out
+    assert "| fake |" in out  # linha do rerank completo

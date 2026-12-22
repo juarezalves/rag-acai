@@ -24,7 +24,7 @@ uma decisão de campo, prefere não responder a responder errado.
 graph TD;
     start([pergunta]) --> retrieve
     retrieve["retrieve<br/>busca híbrida no Qdrant<br/>(vetor denso + BM25, fusão RRF)"] --> rerank
-    rerank["rerank<br/>top 5 do RRF com limiar no cosseno denso<br/>(reranker cross-encoder opcional)"] -.->|algum trecho acima do limiar| generate
+    rerank["rerank (porteiro)<br/>top 5 na ordem do RRF; o bge-reranker<br/>pontua só os 2 primeiros para decidir"] -.->|porteiro acima do limiar| generate
     rerank -.->|nada relevante, ainda pode tentar| rewrite
     rerank -.->|nada relevante, sem tentativas| abstain
     rewrite["rewrite<br/>LLM troca termo regional por técnico"] --> retrieve
@@ -41,11 +41,11 @@ graph TD;
 3. **Glossário regional.** Antes da busca por palavra-chave, a pergunta ganha os
    sinônimos de [`data/glossario.yaml`](data/glossario.yaml): "moita" puxa "touceira" e
    "perfilhos". É barato, editável e não depende de LLM.
-4. **Relevância.** Os 5 primeiros da fusão RRF vão para o LLM, mas só os que passam de um
-   limiar de similaridade com a pergunta (cosseno no modelo denso). É esse limiar que faz o
-   sistema dizer "não sei" fora do escopo. Um reranker cross-encoder (bge-reranker-v2-m3 em
-   INT8) pode ser ligado no `.env`, mas ficou desligado por padrão depois da medição em
-   [Latência na CPU](#latência-na-cpu).
+4. **Relevância (porteiro).** Os 5 primeiros da fusão RRF vão para o LLM, na ordem do RRF.
+   Antes, um reranker cross-encoder (bge-reranker-v2-m3 em INT8) pontua só os 2 primeiros
+   trechos: se nenhum passa do limiar, o sistema diz que não sabe. É o que separa as
+   perguntas fora do escopo, a uma fração do custo de reordenar tudo. A história dessa
+   escolha está em [Latência na CPU](#latência-na-cpu).
 5. **Resposta com citação.** O LLM só vê os trechos aprovados e cita cada informação
    como `[1]`, `[2]`. Marcadores que não apontam para um trecho real são apagados. Uma
    resposta sem nenhuma citação válida não chega ao produtor.
@@ -58,8 +58,8 @@ graph TD;
 | --- | --- |
 | LangGraph em vez de CrewAI | O fluxo é fixo (buscar, checar, responder ou abster). Um grafo de estados dá controle, novas tentativas e rastreio. Vários agentes com papéis só deixariam um RAG menos previsível. |
 | Busca híbrida | Embedding tropeça em nome próprio e termo exato ("Euterpe precatoria", "BRS Pará"). BM25 pega esses casos. |
-| Sem reranker por padrão | Medido num notebook com CPU, a ordem da fusão RRF achou a fonte certa em mais perguntas que o reranker e custa zero, contra 2,6 s por pergunta. O reranker continua disponível para quem tem GPU ou outro conjunto de dados. |
-| Limiar no cosseno denso | Sem reranker falta um score de relevância. O cosseno entre pergunta e trecho cumpre esse papel, e o `medir` escolhe o limiar no conjunto de avaliação. |
+| Ordem do RRF, sem reordenar | Medido num notebook com CPU, a ordem da fusão RRF achou a fonte certa em mais perguntas que o reranker (hit@k 0,944 contra 0,833). |
+| Reranker só como porteiro | O cosseno denso não separou as perguntas fora do escopo; o reranker separou. Pontuar só os 2 primeiros trechos guarda essa decisão sem pagar o rerank completo. |
 | Modelos locais em ONNX (fastembed) | Embeddings e BM25 (e o reranker, se ligado) rodam em CPU, sem GPU e sem chave. Só a geração usa LLM. |
 | Qdrant embutido | Roda gravando em arquivo, sem Docker. Com `QDRANT_URL` usa um servidor. |
 | LLM por `init_chat_model` | Troca de provedor só pela variável `LLM_MODEL` (OpenAI, Anthropic, Ollama local etc.). |
@@ -196,29 +196,51 @@ O que faltava sem reranker era o score para dizer "não sei" fora do escopo: o s
 só ordena. Por isso agora cada trecho carrega o cosseno entre a pergunta e o trecho no
 modelo denso, e um limiar nele faz a abstenção.
 
-**Terceira rodada: limiar no cosseno denso.** O padrão passou a ser sem reranker, com
-`MIN_DENSE_SCORE` como limiar. O `medir` testa vários limiares e sugere o que maximiza
-hit@k mais abstenção fora do escopo. Agora todas as linhas aplicam limiar, e a coluna
-`responde_dentro` mostra quantas perguntas legítimas passaram dele. Os números entram aqui
-depois de rodar `rag-acai medir`.
+**Terceira rodada: limiar no cosseno denso.** Sem reranker falta um score para dizer "não
+sei", já que o score do RRF só ordena. A tentativa foi um limiar no cosseno entre pergunta
+e trecho no modelo denso. Agora todas as linhas aplicam limiar, e `responde_dentro` mostra
+quantas perguntas legítimas passaram dele:
+
+| Configuração | Limiar | Rerank p50 | hit@k | MRR | Responde dentro | Abstenção fora |
+| --- | --- | --- | --- | --- | --- | --- |
+| RRF + limiar denso | 0 a 0,80 | 0 s | 0,944 | 0,903 | 1,0 | 0,0 |
+| RRF + limiar denso | 0,82 | 0 s | 0,944 | 0,903 | 1,0 | 0,1 |
+| RRF + limiar denso | 0,84 | 0 s | 0,889 | 0,856 | 0,972 | 0,4 |
+| RRF + limiar denso | 0,86 | 0 s | 0,750 | 0,736 | 0,833 | 0,8 |
+| bge-reranker-v2-m3-int8, 8 candidatos, 4 threads | 0,3 | 2,87 s | 0,833 | 0,801 | 0,889 | 0,9 |
+
+O cosseno do e5 fica comprimido numa faixa estreita: perguntas do escopo e de fora têm
+similaridade parecida com os trechos. Para recusar 80% das perguntas de fora, o limiar
+denso joga fora um sexto das legítimas. O reranker recusa 90% das de fora e responde 89%
+das de dentro, mas custa 2,9 s e piora a ordem.
+
+**Quarta rodada: reranker só como porteiro.** As duas metades boas juntas: a ordem é a do
+RRF, e o reranker pontua só os primeiros trechos para decidir se responde. O tempo do
+reranker cresce com o número de pares (cerca de 0,35 s por par nesse notebook), então
+pontuar 1 ou 2 trechos deve custar uma fração dos 2,9 s. O padrão ficou em 2 trechos;
+os números desta rodada entram aqui depois de rodar `rag-acai medir`, que compara
+porteiro com 1, 2 e 3 trechos, rerank completo e limiar denso.
 
 Tudo é configurável no `.env`:
 
 | Variável | Padrão | Efeito |
 | --- | --- | --- |
-| `MIN_DENSE_SCORE` | `0.80` | Limiar de cosseno sem reranker. Use o valor que o `medir` sugerir. |
-| `RERANKER_MODEL` | `nenhum` | `BAAI/bge-reranker-v2-m3-int8` liga o reranker. Aí o limiar passa a ser `MIN_RELEVANCE` (score 0..1). |
-| `RERANKER_THREADS` | `4` | Threads do onnxruntime do reranker; 4 foi o mais rápido no notebook de referência. |
-| `RERANK_CANDIDATES` | `8` | Quantos dos 30 candidatos vão para o reranker, quando ligado. |
+| `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3-int8` | `nenhum` desliga o reranker e usa o limiar denso. |
+| `RERANKER_MODE` | `porteiro` | `completo` reordena os `RERANK_CANDIDATES` primeiros trechos em vez de só pontuar os primeiros. |
+| `GATE_K` | `2` | Quantos trechos o porteiro pontua. |
+| `MIN_RELEVANCE` | `0.3` | Limiar do reranker (score 0..1), nos dois modos. |
+| `MIN_DENSE_SCORE` | `0.80` | Limiar de cosseno, só com `RERANKER_MODEL=nenhum`. |
+| `RERANKER_THREADS` | `4` | Threads do reranker; 4 foi o mais rápido no notebook de referência. |
+| `RERANK_CANDIDATES` | `8` | Trechos reordenados no modo completo. |
 | `RERANK_MAX_CHARS` | `600` | Corte de cada trecho antes do reranker. |
 | `ONNX_THREADS` | vazio | Threads do modelo denso. |
 
 ### Como medir na sua máquina
 
 ```bash
-rag-acai medir                                            # limiares densos e reranker INT8 com 4 threads
-rag-acai medir --rerankers nenhum                         # só os limiares densos, em menos de 1 minuto
-rag-acai medir --rerankers BAAI/bge-reranker-v2-m3-int8 --threads 2,4,8 --candidatos 6,8
+rag-acai medir                       # porteiro 1, 2 e 3, rerank completo e limiar denso
+rag-acai medir --no-completo         # pula o rerank completo, que é o mais lento
+rag-acai medir --rerankers BAAI/bge-reranker-v2-m3-int8 --threads 2,4,8 --porteiro 2
 ```
 
 O `medir` roda as perguntas só até o reranker, sem chamar o LLM, e grava em
@@ -266,8 +288,8 @@ tests/
 ## Roteiro
 
 - [x] MVP: açaí, texto, citação e abstenção
-- [x] Medir a latência na CPU e tirar o reranker do caminho padrão
-- [ ] Calibrar `MIN_DENSE_SCORE` com os manuais e rodar a avaliação completa
+- [x] Medir a latência na CPU e trocar o rerank completo pelo porteiro
+- [ ] Medir o porteiro com os manuais e rodar a avaliação completa
 - [ ] Conferir as respostas de referência e ativar `context_recall` no Ragas
 - [ ] Voz: transcrição com Whisper na entrada e síntese de fala na saída
 - [ ] Canal: WhatsApp Cloud API chamando `/perguntar`

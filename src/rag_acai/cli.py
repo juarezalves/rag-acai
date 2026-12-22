@@ -74,7 +74,7 @@ def _medir(args: argparse.Namespace) -> int:
     )
     from rag_acai.evaluation.dataset import load_dataset
     from rag_acai.retrieval.query_expansion import Glossary
-    from rag_acai.retrieval.rerank import DenseScoreGate, FastEmbedReranker
+    from rag_acai.retrieval.rerank import DenseScoreGate, FastEmbedReranker, RerankerGate
     from rag_acai.service import make_index
 
     s = get_settings()
@@ -91,6 +91,7 @@ def _medir(args: argparse.Namespace) -> int:
     max_chars = numbers(args.max_chars) or [s.rerank_max_chars]
     threads: list[int | None] = numbers(args.threads) or [s.reranker_threads]
     dense_thresholds = numbers(args.limiares_densos, float) or [s.min_dense_score]
+    gate_ks = numbers(args.porteiro)
 
     def run(config: BenchConfig) -> None:
         row = bench_retrieval(
@@ -109,7 +110,20 @@ def _medir(args: argparse.Namespace) -> int:
             reranker = FastEmbedReranker(model, batch_size=s.rerank_batch_size, threads=n_threads)
             for chars in max_chars:
                 reranker.max_chars = chars
-                for n in candidates:
+                for k in gate_ks:
+                    gate = RerankerGate(reranker, k)
+                    name = f"porteiro {k}: {model}"
+                    run(
+                        BenchConfig(
+                            name,
+                            gate,
+                            s.rerank_candidates,
+                            s.min_relevance,
+                            chars,
+                            n_threads or "padrão",
+                        )
+                    )
+                for n in candidates if args.completo else []:
                     run(
                         BenchConfig(
                             model, reranker, n, s.min_relevance, chars, n_threads or "padrão"
@@ -169,12 +183,21 @@ def main(argv: list[str] | None = None) -> int:
         default="nenhum,BAAI/bge-reranker-v2-m3-int8",
         help="modelos separados por vírgula; 'nenhum' usa a ordem do RRF com limiar denso",
     )
-    p.add_argument("--candidatos", default="", help="candidatos do reranker, ex.: 6,8,12")
+    p.add_argument(
+        "--porteiro", default="1,2,3", help="trechos que o reranker pontua no modo porteiro"
+    )
+    p.add_argument(
+        "--completo",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="inclui o rerank completo (use --no-completo para pular)",
+    )
+    p.add_argument("--candidatos", default="", help="candidatos do rerank completo, ex.: 6,8,12")
     p.add_argument("--max-chars", default="", help="corte de cada trecho antes do reranker")
     p.add_argument("--threads", default="", help="threads do reranker, ex.: 2,4,8")
     p.add_argument(
         "--limiares-densos",
-        default="0,0.76,0.78,0.80,0.82,0.84,0.86",
+        default="0.82,0.84,0.86",
         help="limiares de cosseno testados sem reranker",
     )
     p.add_argument("--limite", type=int, default=0, help="usa só as N primeiras perguntas")

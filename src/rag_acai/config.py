@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -31,10 +32,14 @@ class Settings(BaseSettings):
     dense_model: str = "intfloat/multilingual-e5-large"
     sparse_model: str = "Qdrant/bm25"
     sparse_language: str = "portuguese"
-    # Reranker é opcional. Na medição em CPU, a ordem da fusão RRF teve hit@k e MRR maiores
-    # que o bge-reranker-v2-m3-int8 e custa zero; por isso o padrão é "nenhum". Para ligar:
-    # RERANKER_MODEL=BAAI/bge-reranker-v2-m3-int8 (veja a seção Latência na CPU do README).
-    reranker_model: str = "nenhum"
+    # Reranker. Na medição em CPU, a ordem da fusão RRF achou a fonte certa em mais perguntas
+    # que o reranker, mas só o reranker separou bem as perguntas fora do escopo. Por isso o
+    # padrão é o modo "porteiro": a ordem é a do RRF, e o reranker pontua só os GATE_K
+    # primeiros trechos para decidir se responde. "completo" reordena RERANK_CANDIDATES
+    # trechos (mais lento). RERANKER_MODEL=nenhum desliga e usa o limiar no cosseno denso.
+    reranker_model: str = "BAAI/bge-reranker-v2-m3-int8"
+    reranker_mode: Literal["porteiro", "completo"] = "porteiro"
+    gate_k: int = 2
     # 4 threads foi o mais rápido no notebook de referência: 2,6 s, contra 4,4 s com 2
     # e 3,3 s com 8.
     reranker_threads: int | None = 4

@@ -66,8 +66,13 @@ def ingest(settings: Settings | None = None) -> dict[str, int]:
 
 
 def make_relevance(settings: Settings):
-    """Devolve (reranker, limiar). Sem reranker, a relevância vem da similaridade densa."""
-    from rag_acai.retrieval.rerank import DenseScoreGate, FastEmbedReranker
+    """Devolve (reranker, limiar) conforme RERANKER_MODEL e RERANKER_MODE.
+
+    - nenhum: ordem do RRF e limiar no cosseno denso;
+    - porteiro (padrão): ordem do RRF, e o reranker pontua só os GATE_K primeiros trechos;
+    - completo: o reranker reordena os RERANK_CANDIDATES primeiros trechos.
+    """
+    from rag_acai.retrieval.rerank import DenseScoreGate, FastEmbedReranker, RerankerGate
 
     if not settings.uses_reranker:
         return DenseScoreGate(), settings.min_dense_score
@@ -77,6 +82,8 @@ def make_relevance(settings: Settings):
         batch_size=settings.rerank_batch_size,
         threads=settings.reranker_threads,
     )
+    if settings.reranker_mode == "porteiro":
+        return RerankerGate(reranker, settings.gate_k), settings.min_relevance
     return reranker, settings.min_relevance
 
 

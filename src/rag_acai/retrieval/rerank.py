@@ -36,6 +36,34 @@ class DenseScoreGate:
         ]
 
 
+class RerankerGate:
+    """Reranker como porteiro: a ordem é a do RRF, o reranker só decide se responde.
+
+    O cross-encoder pontua apenas os `gate_k` primeiros trechos do RRF. Se o melhor score
+    passa do limiar, os `top_n` primeiros trechos do RRF vão para o LLM, na ordem do RRF;
+    senão, nenhum vai e o grafo abstém. Todos recebem o mesmo score (o do porteiro), então
+    o filtro de limiar do grafo deixa passar todos ou nenhum.
+
+    Na medição em CPU, a ordem do RRF achou a fonte certa em mais perguntas que o reranker,
+    e o cosseno denso não separou bem as perguntas fora do escopo. O reranker separou, mas
+    reordenar 8 trechos custava ~2,9 s. Como o tempo cresce com o número de pares, pontuar
+    1 ou 2 trechos custa uma fração disso.
+    """
+
+    def __init__(self, reranker: Reranker, gate_k: int = 2):
+        self.reranker = reranker
+        self.gate_k = gate_k
+
+    def rerank(
+        self, query: str, docs: Sequence[ScoredDocument], top_n: int
+    ) -> list[ScoredDocument]:
+        if not docs:
+            return []
+        judged = self.reranker.rerank(query, docs[: self.gate_k], self.gate_k)
+        gate_score = max((d.score for d in judged), default=0.0)
+        return [ScoredDocument(d.document, gate_score) for d in docs[:top_n]]
+
+
 def sigmoid(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-x))
 
