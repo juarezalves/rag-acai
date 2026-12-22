@@ -83,7 +83,7 @@ def make_relevance(settings: Settings):
         threads=settings.reranker_threads,
     )
     if settings.reranker_mode == "porteiro":
-        return RerankerGate(reranker, settings.gate_k), settings.min_relevance
+        return RerankerGate(reranker, settings.gate_k), settings.gate_min_relevance
     return reranker, settings.min_relevance
 
 

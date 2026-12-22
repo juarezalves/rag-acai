@@ -59,7 +59,7 @@ graph TD;
 | LangGraph em vez de CrewAI | O fluxo é fixo (buscar, checar, responder ou abster). Um grafo de estados dá controle, novas tentativas e rastreio. Vários agentes com papéis só deixariam um RAG menos previsível. |
 | Busca híbrida | Embedding tropeça em nome próprio e termo exato ("Euterpe precatoria", "BRS Pará"). BM25 pega esses casos. |
 | Ordem do RRF, sem reordenar | Medido num notebook com CPU, a ordem da fusão RRF achou a fonte certa em mais perguntas que o reranker (hit@k 0,944 contra 0,833). |
-| Reranker só como porteiro | O cosseno denso não separou as perguntas fora do escopo; o reranker separou. Pontuar só os 3 primeiros trechos guarda essa decisão por 1 s, contra 3,2 s do rerank completo. |
+| Reranker só como porteiro | O cosseno denso não separou as perguntas fora do escopo; o reranker separou. Pontuar só os 3 primeiros trechos guarda essa decisão em 0,8 s, contra 3,2 s do rerank completo, e responde mais perguntas legítimas. |
 | Modelos locais em ONNX (fastembed) | Embeddings e BM25 (e o reranker, se ligado) rodam em CPU, sem GPU e sem chave. Só a geração usa LLM. |
 | Qdrant embutido | Roda gravando em arquivo, sem Docker. Com `QDRANT_URL` usa um servidor. |
 | LLM por `init_chat_model` | Troca de provedor só pela variável `LLM_MODEL` (OpenAI, Anthropic, Ollama local etc.). |
@@ -140,7 +140,10 @@ gabarito.
 ## Latência na CPU
 
 O reranker é a etapa mais cara do pipeline na CPU. A busca híbrida leva cerca de 0,1 s
-por pergunta; o cross-encoder, segundos.
+por pergunta; o cross-encoder, segundos. Em cinco rodadas de medição num notebook só com
+CPU, o rerank saiu de "não termina" para 0,8 s por pergunta, respondendo mais perguntas
+legítimas do que no começo. O resumo está em [Onde chegou](#onde-chegou); abaixo, cada
+rodada com o que ela ensinou.
 
 **Ponto de partida.** A primeira versão usava o bge-reranker-v2-m3 em FP32 reordenando 30
 trechos por pergunta. Num notebook Windows só com CPU, a avaliação de 46 perguntas passou
@@ -235,12 +238,35 @@ O padrão ficou em **3 trechos**: 1,0 s por pergunta (1,5 s no p95) com a mesma 
 do escopo do rerank completo, que leva 3,2 s. A diferença que sobra são 2 perguntas
 legítimas em 36.
 
-**Próximo ajuste: o limiar do porteiro.** O 0,3 foi calibrado para o rerank completo, que
-vê 8 trechos. Com 3, um limiar mais baixo pode recuperar as perguntas recusadas sem deixar
-passar as de fora, já que o reranker dá notas muito baixas a trechos sem relação com a
-pergunta. O `medir` agora testa vários limiares do reranker numa só passada (sem pontuar
-de novo) e grava num arquivo quais perguntas cada configuração recusou dentro do escopo e
-respondeu fora dele.
+**Quinta rodada: o limiar do porteiro.** O 0,3 foi calibrado para o rerank completo, que
+vê 8 trechos. O `medir` passou a testar vários limiares numa só passada, com 3 trechos:
+
+| Limiar do porteiro | Rerank p50 | Rerank p95 | hit@k | MRR | Responde dentro | Abstenção fora |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0,02 | 0,77 s | 1,29 s | 0,889 | 0,847 | 0,944 | 0,9 |
+| **0,05** | **0,77 s** | **1,29 s** | **0,889** | **0,847** | **0,944** | **0,9** |
+| 0,1 | 0,77 s | 1,29 s | 0,833 | 0,792 | 0,889 | 0,9 |
+| 0,2 e 0,3 | 0,77 s | 1,29 s | 0,778 | 0,750 | 0,833 | 0,9 |
+
+O tempo do rerank é o mesmo em todas as linhas porque os limiares são aplicados sobre a
+mesma passada. Ficou abaixo do 1,02 s da rodada anterior com a mesma configuração, o que dá
+uma ideia da variação entre execuções no notebook.
+
+As perguntas sem relação com os manuais recebem notas perto de zero, então um limiar baixo
+ainda separa. A 0,05 o porteiro responde 34 das 36 perguntas do escopo e recusa as mesmas
+9 de 10 de fora. O padrão ficou em `GATE_MIN_RELEVANCE=0.05`, o maior limiar com esse
+resultado, para sobrar margem contra perguntas de fora. O rerank completo continua com 0,3.
+
+### Onde chegou
+
+Do começo ao fim, no mesmo notebook só com CPU:
+
+| | Primeira versão | Rerank completo otimizado | Agora: porteiro |
+| --- | --- | --- | --- |
+| Reranker | FP32, 30 trechos | INT8, 8 trechos, 4 threads | INT8, 3 trechos, limiar 0,05 |
+| Rerank por pergunta | não terminou (mais de 25 min sem acabar as 46) | 3,2 s p50 | 0,77 s p50, 1,29 s p95 |
+| Perguntas do escopo respondidas | não medido | 89% | 94% |
+| Perguntas de fora recusadas | não medido | 90% | 90% |
 
 São só 10 perguntas fora do escopo, então 0,9 é 9 de 10: uma pergunta muda a taxa em 10
 pontos. Ampliar esse conjunto está no roteiro.
@@ -252,7 +278,8 @@ Tudo é configurável no `.env`:
 | `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3-int8` | `nenhum` desliga o reranker e usa o limiar denso. |
 | `RERANKER_MODE` | `porteiro` | `completo` reordena os `RERANK_CANDIDATES` primeiros trechos em vez de só pontuar os primeiros. |
 | `GATE_K` | `3` | Quantos trechos o porteiro pontua. |
-| `MIN_RELEVANCE` | `0.3` | Limiar do reranker (score 0..1), nos dois modos. |
+| `GATE_MIN_RELEVANCE` | `0.05` | Limiar do porteiro (score 0..1). |
+| `MIN_RELEVANCE` | `0.3` | Limiar do rerank completo (score 0..1). |
 | `MIN_DENSE_SCORE` | `0.80` | Limiar de cosseno, só com `RERANKER_MODEL=nenhum`. |
 | `RERANKER_THREADS` | `4` | Threads do reranker; 4 foi o mais rápido no notebook de referência. |
 | `RERANK_CANDIDATES` | `8` | Trechos reordenados no modo completo. |
@@ -263,7 +290,7 @@ Tudo é configurável no `.env`:
 
 ```bash
 rag-acai medir                       # porteiro 1, 2 e 3, rerank completo e limiar denso, 4 limiares do reranker
-rag-acai medir --no-completo --porteiro 3 --limiares-reranker 0.02,0.05,0.1,0.2,0.3
+rag-acai medir --no-completo --porteiro 3 --limiares-reranker 0.02,0.05,0.1,0.3
 rag-acai medir --rerankers BAAI/bge-reranker-v2-m3-int8 --threads 2,4,8 --porteiro 2
 ```
 
@@ -313,8 +340,9 @@ tests/
 ## Roteiro
 
 - [x] MVP: açaí, texto, citação e abstenção
-- [x] Medir a latência na CPU e trocar o rerank completo pelo porteiro (1 s por pergunta)
-- [ ] Calibrar o limiar do porteiro e rodar a avaliação completa com o LLM
+- [x] Medir a latência na CPU e trocar o rerank completo pelo porteiro (0,8 s por pergunta)
+- [x] Calibrar o limiar do porteiro (0,05)
+- [ ] Rodar a avaliação completa com o LLM e publicar o resultado aqui
 - [ ] Ampliar as perguntas fora do escopo (hoje são 10)
 - [ ] Conferir as respostas de referência e ativar `context_recall` no Ragas
 - [ ] Voz: transcrição com Whisper na entrada e síntese de fala na saída

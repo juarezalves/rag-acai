@@ -62,8 +62,12 @@ class Settings(BaseSettings):
     rerank_max_chars: int = 600
     rerank_batch_size: int = 8
     rerank_top_n: int = 5
-    # Limiar de relevância com reranker: score do cross-encoder normalizado para 0..1 (sigmoide).
+    # Limiar do rerank completo: score do cross-encoder normalizado para 0..1 (sigmoide).
     min_relevance: float = 0.3
+    # Limiar do porteiro. Com só 3 trechos pontuados, 0,05 respondeu 94% das perguntas do
+    # escopo e recusou 90% das de fora no notebook de referência; 0,3 respondia só 83%. As
+    # perguntas sem relação recebem notas perto de zero, então o limiar baixo ainda separa.
+    gate_min_relevance: float = 0.05
     # Limiar de relevância sem reranker: cosseno entre pergunta e trecho no modelo denso.
     # Calibre com `rag-acai medir`, que sugere o valor que melhor equilibra hit@k e abstenção.
     min_dense_score: float = 0.80

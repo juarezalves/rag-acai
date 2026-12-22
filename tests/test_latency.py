@@ -177,10 +177,11 @@ def test_relevance_modes_from_settings(monkeypatch):
 
     gate, threshold = make_relevance(base)
     assert isinstance(gate, RerankerGate) and gate.gate_k == base.gate_k
-    assert threshold == base.min_relevance
+    assert threshold == base.gate_min_relevance
 
-    full, _ = make_relevance(Settings(_env_file=None, reranker_mode="completo"))
+    full, full_threshold = make_relevance(Settings(_env_file=None, reranker_mode="completo"))
     assert isinstance(full, FakeFastEmbedReranker)
+    assert full_threshold == base.min_relevance
 
     dense, dense_threshold = make_relevance(Settings(_env_file=None, reranker_model="nenhum"))
     assert isinstance(dense, DenseScoreGate)

@@ -92,7 +92,9 @@ def _medir(args: argparse.Namespace) -> int:
     threads: list[int | None] = numbers(args.threads) or [s.reranker_threads]
     dense_thresholds = numbers(args.limiares_densos, float) or [s.min_dense_score]
     gate_ks = numbers(args.porteiro)
-    rerank_thresholds = numbers(args.limiares_reranker, float) or [s.min_relevance]
+    rerank_thresholds = numbers(args.limiares_reranker, float) or sorted(
+        {s.gate_min_relevance, s.min_relevance}
+    )
 
     def run(config: BenchConfig, thresholds: list[float]) -> None:
         new_rows, new_misses = bench_sweep(
@@ -197,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--threads", default="", help="threads do reranker, ex.: 2,4,8")
     p.add_argument(
         "--limiares-reranker",
-        default="0.05,0.1,0.2,0.3",
+        default="0.02,0.05,0.1,0.3",
         help="limiares do score do reranker (0..1), testados numa só passada",
     )
     p.add_argument(
