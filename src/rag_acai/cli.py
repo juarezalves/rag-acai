@@ -64,7 +64,7 @@ def _medir(args: argparse.Namespace) -> int:
     import gc
     from datetime import datetime
 
-    from rag_acai.evaluation.bench import BenchConfig, bench_retrieval, to_markdown
+    from rag_acai.evaluation.bench import NO_RERANKER, BenchConfig, bench_retrieval, to_markdown
     from rag_acai.evaluation.dataset import load_dataset
     from rag_acai.retrieval.query_expansion import Glossary
     from rag_acai.retrieval.rerank import FastEmbedReranker
@@ -77,28 +77,39 @@ def _medir(args: argparse.Namespace) -> int:
     index = make_index(s)
     glossary = Glossary.from_yaml(s.glossary_file)
 
-    rows = []
-    for model in args.rerankers.split(","):
-        reranker = FastEmbedReranker(
-            model.strip(),
-            max_chars=s.rerank_max_chars,
-            batch_size=s.rerank_batch_size,
-            threads=s.onnx_threads,
+    def ints(text: str) -> list[int]:
+        return [int(x) for x in text.split(",") if x.strip()]
+
+    candidates = ints(args.candidatos)
+    max_chars = ints(args.max_chars) or [s.rerank_max_chars]
+    threads: list[int | None] = ints(args.threads) or [s.onnx_threads]
+
+    def run(config: BenchConfig) -> None:
+        row = bench_retrieval(
+            index,
+            glossary,
+            config,
+            items,
+            retrieve_k=s.retrieve_k,
+            top_n=s.rerank_top_n,
+            min_relevance=s.min_relevance,
         )
-        for n in (int(x) for x in args.candidatos.split(",")):
-            row = bench_retrieval(
-                index,
-                glossary,
-                BenchConfig(model.strip(), reranker, n),
-                items,
-                retrieve_k=s.retrieve_k,
-                top_n=s.rerank_top_n,
-                min_relevance=s.min_relevance,
-            )
-            print(json.dumps(row, ensure_ascii=False), flush=True)
-            rows.append(row)
-        del reranker  # libera a memória antes de carregar o próximo modelo
-        gc.collect()
+        print(json.dumps(row, ensure_ascii=False), flush=True)
+        rows.append(row)
+
+    rows: list[dict] = []
+    for model in (m.strip() for m in args.rerankers.split(",") if m.strip()):
+        if model == NO_RERANKER:
+            run(BenchConfig("sem reranker (ordem do RRF)", None, 0))
+            continue
+        for n_threads in threads:
+            reranker = FastEmbedReranker(model, batch_size=s.rerank_batch_size, threads=n_threads)
+            for chars in max_chars:
+                reranker.max_chars = chars
+                for n in candidates:
+                    run(BenchConfig(model, reranker, n, chars, n_threads or "padrão"))
+            del reranker  # libera a memória antes de carregar o próximo modelo
+            gc.collect()
 
     table = to_markdown(rows)
     print("\n" + table)
@@ -142,10 +153,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--rerankers",
-        default="BAAI/bge-reranker-v2-m3-int8,jinaai/jina-reranker-v2-base-multilingual",
-        help="modelos separados por vírgula",
+        default="nenhum,BAAI/bge-reranker-v2-m3-int8",
+        help="modelos separados por vírgula; 'nenhum' mede só a ordem do RRF",
     )
-    p.add_argument("--candidatos", default="12,20", help="candidatos por pergunta, ex.: 12,20,30")
+    p.add_argument("--candidatos", default="6,8", help="candidatos por pergunta, ex.: 6,8,12")
+    p.add_argument("--max-chars", default="400,600", help="corte de cada trecho antes do reranker")
+    p.add_argument(
+        "--threads", default="", help="threads do onnxruntime, ex.: 2,4,8 (vazio = padrão)"
+    )
     p.add_argument("--limite", type=int, default=0, help="usa só as N primeiras perguntas")
     p.set_defaults(func=_medir)
 

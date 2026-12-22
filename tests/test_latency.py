@@ -62,7 +62,7 @@ def test_fastembed_reranker_truncates_and_batches():
             return [float(len(t)) for t in texts]
 
     reranker = FastEmbedReranker.__new__(FastEmbedReranker)
-    reranker._model, reranker._max_chars, reranker._batch_size = FakeCrossEncoder(), 20, 4
+    reranker._model, reranker.max_chars, reranker._batch_size = FakeCrossEncoder(), 20, 4
     docs = [ScoredDocument(d, 0.0) for d in SYNTHETIC_CORPUS[:3]]
 
     ranked = reranker.rerank("pergunta", docs, top_n=2)
@@ -103,3 +103,22 @@ def test_bench_measures_speed_and_quality(index, glossary):
     assert row["abstencao_fora"] == 1.0
     assert row["rerank_p50_s"] >= 0
     assert to_markdown([row]).startswith("| configuracao |")
+
+
+def test_bench_without_reranker_uses_rrf_order(index, glossary):
+    items = [
+        EvalItem(
+            id="a",
+            pergunta="Quais estipes retirar no desbaste da touceira?",
+            escopo="dentro",
+            topico="manejo",
+            fontes_esperadas=["manual-manejo"],
+        ),
+        EvalItem(id="b", pergunta="Qual o preço do dólar?", escopo="fora", topico="x"),
+    ]
+
+    row = bench_retrieval(index, glossary, BenchConfig("sem reranker", None, 0), items)
+
+    assert row["hit_at_k"] == 1.0
+    assert row["abstencao_fora"] == "n/a"
+    assert row["candidatos"] == "-"

@@ -34,7 +34,7 @@ class FastEmbedReranker:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
 
         self._model = TextCrossEncoder(model_name, threads=threads)
-        self._max_chars = max_chars
+        self.max_chars = max_chars
         self._batch_size = batch_size
 
     def rerank(
@@ -43,7 +43,7 @@ class FastEmbedReranker:
         if not docs:
             return []
         # O começo do trecho já traz o título da seção e o assunto principal.
-        texts = [d.document.page_content[: self._max_chars] for d in docs]
+        texts = [d.document.page_content[: self.max_chars] for d in docs]
         logits = list(self._model.rerank(query, texts, batch_size=self._batch_size))
         scored = [ScoredDocument(d.document, sigmoid(s)) for d, s in zip(docs, logits, strict=True)]
         scored.sort(key=lambda d: d.score, reverse=True)

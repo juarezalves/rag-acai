@@ -41,7 +41,7 @@ graph TD;
 3. **Glossário regional.** Antes da busca por palavra-chave, a pergunta ganha os
    sinônimos de [`data/glossario.yaml`](data/glossario.yaml): "moita" puxa "touceira" e
    "perfilhos". É barato, editável e não depende de LLM.
-4. **Reranker.** Um cross-encoder multilíngue (bge-reranker-v2-m3 em INT8) reordena os 12
+4. **Reranker.** Um cross-encoder multilíngue (bge-reranker-v2-m3 em INT8) reordena os 8
    primeiros candidatos da fusão e fica com os 5 melhores. O score vai para 0..1, e só passa
    quem fica acima do limiar. Veja [Latência na CPU](#latência-na-cpu) para o porquê desses números.
 5. **Resposta com citação.** O LLM só vê os trechos aprovados e cita cada informação
@@ -57,7 +57,7 @@ graph TD;
 | LangGraph em vez de CrewAI | O fluxo é fixo (buscar, checar, responder ou abster). Um grafo de estados dá controle, novas tentativas e rastreio. Vários agentes com papéis só deixariam um RAG menos previsível. |
 | Busca híbrida | Embedding tropeça em nome próprio e termo exato ("Euterpe precatoria", "BRS Pará"). BM25 pega esses casos. |
 | Reranker cross-encoder | Contexto menor e mais certo: a resposta melhora e o custo de tokens cai. Também dá o score usado para decidir se há fonte. |
-| Reranker em INT8, só nos 12 primeiros | É a etapa mais cara na CPU. A versão quantizada e menos candidatos deixam a pergunta rápida num notebook comum (detalhes abaixo). |
+| Reranker em INT8, só nos 8 primeiros | É a etapa mais cara na CPU. A versão quantizada e menos candidatos deixam a pergunta viável num notebook comum, com a medição abaixo. |
 | Modelos locais em ONNX (fastembed) | Embeddings, BM25 e reranker rodam em CPU, sem GPU e sem chave. Só a geração usa LLM. |
 | Qdrant embutido | Roda gravando em arquivo, sem Docker. Com `QDRANT_URL` usa um servidor. |
 | LLM por `init_chat_model` | Troca de provedor só pela variável `LLM_MODEL` (OpenAI, Anthropic, Ollama local etc.). |
@@ -137,33 +137,63 @@ gabarito.
 
 ## Latência na CPU
 
-A primeira versão usava o bge-reranker-v2-m3 em FP32 reordenando 30 trechos por pergunta.
-Num notebook Windows só com CPU, a avaliação de 46 perguntas passou de 25 minutos, quase
-todo esse tempo dentro do reranker. O Gerenciador de Tarefas mostrava a CPU perto de zero,
-o que indica espera por memória, não processamento: o reranker FP32 (2,3 GB) mais o
-e5-large (2,2 GB) mais a memória de trabalho do onnxruntime não cabem com folga na RAM, e o
-Windows passa a usar o disco como memória.
+O reranker é a etapa mais cara do pipeline na CPU. A busca híbrida leva cerca de 0,1 s
+por pergunta; o cross-encoder, segundos.
 
-O que mudou, cada item configurável no `.env`:
+**Ponto de partida.** A primeira versão usava o bge-reranker-v2-m3 em FP32 reordenando 30
+trechos por pergunta. Num notebook Windows só com CPU, a avaliação de 46 perguntas passou
+de 25 minutos e foi interrompida dentro do reranker. A CPU ficava perto de zero no
+Gerenciador de Tarefas, o que sugere falta de RAM: o reranker FP32 (2,3 GB) e o e5-large
+(2,2 GB) juntos fazem o Windows usar o disco como memória.
 
-| Mudança | Efeito |
-| --- | --- |
-| `RERANKER_MODEL=BAAI/bge-reranker-v2-m3-int8` | O mesmo modelo quantizado: 0,57 GB em vez de 2,27 GB e bem mais rápido na CPU. Como é o mesmo modelo, o score e o limiar `MIN_RELEVANCE` continuam valendo. |
-| `RERANK_CANDIDATES=12` | Só os 12 primeiros da fusão RRF vão para o reranker, em vez de 30. O custo do cross-encoder cresce linearmente com esse número, e os trechos relevantes quase sempre já estão no topo do RRF. A busca continua trazendo 30. |
-| `RERANK_MAX_CHARS=900` | Cada trecho é cortado antes do reranker. A atenção custa o quadrado do tamanho, e o começo do trecho já traz o título da seção e o assunto. |
-| `RERANK_BATCH_SIZE=8` | Lotes menores mantêm a memória de trabalho do onnxruntime baixa. |
+**Primeira rodada: INT8 e menos candidatos.** Medido com `rag-acai medir` no mesmo
+notebook, nas 46 perguntas do conjunto de avaliação, com trechos cortados em 900 caracteres:
+
+| Reranker | Candidatos | Busca p50 | Rerank p50 | Rerank p95 | hit@k | MRR | Abstenção fora |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| bge-reranker-v2-m3-int8 | 12 | 0,12 s | 4,28 s | 7,53 s | 0,861 | 0,833 | 0,9 |
+| bge-reranker-v2-m3-int8 | 20 | 0,14 s | 8,27 s | 12,73 s | 0,861 | 0,847 | 0,9 |
+| jina-reranker-v2-base-multilingual | 12 | 0,14 s | 4,00 s | 6,94 s | 0,861 | 0,847 | 0,8 |
+| jina-reranker-v2-base-multilingual | 20 | 0,16 s | 7,13 s | 12,50 s | 0,861 | 0,847 | 0,8 |
+
+O que a tabela mostra:
+
+- O tempo do rerank cresce em linha reta com os candidatos: cerca de 0,35 s por par
+  pergunta-trecho nesse notebook, com qualquer um dos dois modelos.
+- Passar de 12 para 20 candidatos dobra o tempo e não muda o hit@k. Os trechos certos já
+  estão no topo da fusão RRF.
+- O Jina é só um pouco mais rápido e abstém pior fora do escopo (0,8 contra 0,9). Como a
+  abstenção é o que evita resposta errada para o produtor, o INT8 do bge fica como padrão.
+
+**Segunda rodada: 8 candidatos e trechos de 600 caracteres.** Com custo por par constante,
+8 candidatos em vez de 12 cortam um terço do tempo, e trechos de 600 em vez de 900
+caracteres reduzem o custo de cada par. A meta é ficar perto de 1 a 2 s de rerank por
+pergunta nesse notebook, sem perder hit@k nem abstenção. Os números da segunda rodada
+entram aqui depois de rodar o comando abaixo.
+
+Tudo é configurável no `.env`:
+
+| Variável | Padrão | Efeito |
+| --- | --- | --- |
+| `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3-int8` | O mesmo modelo quantizado: 0,57 GB em vez de 2,27 GB. O score e o limiar `MIN_RELEVANCE` continuam valendo. |
+| `RERANK_CANDIDATES` | `8` | Quantos dos 30 candidatos da fusão RRF vão para o reranker. É o que mais pesa no tempo. |
+| `RERANK_MAX_CHARS` | `600` | Corte de cada trecho antes do reranker. O começo já traz o título da seção e o assunto. |
+| `RERANK_BATCH_SIZE` | `8` | Lotes menores mantêm baixa a memória de trabalho do onnxruntime. |
+| `ONNX_THREADS` | vazio | Threads do onnxruntime por modelo. Vazio usa o padrão; vale testar o número de núcleos físicos. |
 
 ### Como medir na sua máquina
 
 ```bash
-rag-acai medir                                   # INT8 e Jina, com 12 e 20 candidatos
-rag-acai medir --rerankers BAAI/bge-reranker-v2-m3 --candidatos 30 --limite 5   # a versão antiga
+rag-acai medir                                        # sem reranker x INT8, 6 e 8 candidatos, 400 e 600 caracteres
+rag-acai medir --candidatos 8 --max-chars 600 --threads 2,4,8   # efeito das threads
+rag-acai medir --rerankers BAAI/bge-reranker-v2-m3 --candidatos 30 --max-chars 900 --limite 5   # a versão antiga
 ```
 
 O `medir` roda as perguntas só até o reranker, sem chamar o LLM, e grava em
 `eval/resultados/latencia-*.md` uma tabela com tempo de busca e de rerank (p50 e p95),
-hit@k, MRR e abstenção fora do escopo para cada configuração. Assim dá para ver o ganho de
-velocidade e quanto de qualidade ele custa.
+hit@k, MRR e abstenção fora do escopo para cada configuração. A linha "sem reranker" usa só
+a ordem da fusão RRF: mostra quanto o reranker acrescenta em qualidade, mas não consegue
+abster, porque o score do RRF não mede relevância.
 
 O `avaliar` também mostra o progresso pergunta a pergunta e registra no resumo a latência
 total (p50 e p95) e o p50 de cada etapa do grafo: `retrieve`, `rerank`, `rewrite` e `generate`.

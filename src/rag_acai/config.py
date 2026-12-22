@@ -45,10 +45,11 @@ class Settings(BaseSettings):
     # Busca
     retrieve_k: int = 30
     # Quantos dos candidatos fundidos por RRF vão para o reranker. O custo do cross-encoder
-    # cresce linearmente com esse número; os trechos relevantes quase sempre estão no topo do RRF.
-    rerank_candidates: int = 12
-    # Corta cada trecho antes do reranker: o custo da atenção cresce com o quadrado do tamanho.
-    rerank_max_chars: int = 900
+    # cresce linearmente com esse número: no notebook de referência, cada par pergunta-trecho
+    # custou cerca de 0,35 s, e passar de 12 para 20 candidatos não mudou o hit@k.
+    rerank_candidates: int = 8
+    # Corta cada trecho antes do reranker; o começo já traz a seção e o assunto principal.
+    rerank_max_chars: int = 600
     rerank_batch_size: int = 8
     rerank_top_n: int = 5
     # Score do reranker já normalizado para 0..1 (sigmoide). Calibre no conjunto de avaliação.
