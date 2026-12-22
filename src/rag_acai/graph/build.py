@@ -13,8 +13,11 @@ um caminho previsível e auditável do que um agente escolhendo ferramentas.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from functools import wraps
+from typing import Annotated, Literal, TypedDict
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -39,6 +42,26 @@ from rag_acai.retrieval.store import HybridIndex, ScoredDocument
 Status = Literal["answered", "abstained"]
 
 
+def add_timings(left: dict[str, float] | None, right: dict[str, float] | None) -> dict[str, float]:
+    """Soma o tempo de cada etapa; com reescrita, retrieve e rerank rodam duas vezes."""
+    merged = dict(left or {})
+    for stage, seconds in (right or {}).items():
+        merged[stage] = merged.get(stage, 0.0) + seconds
+    return merged
+
+
+def timed(stage: str, node: Callable[[dict], dict]) -> Callable[[dict], dict]:
+    """Mede quanto o nó levou e grava em state["timings"][stage]."""
+
+    @wraps(node)
+    def wrapper(state):
+        start = time.perf_counter()
+        update = node(state)
+        return {**update, "timings": {stage: time.perf_counter() - start}}
+
+    return wrapper
+
+
 class RagState(TypedDict, total=False):
     question: str
     query: str
@@ -51,6 +74,7 @@ class RagState(TypedDict, total=False):
     citations: list[Citation]
     status: Status
     abstain_reason: str
+    timings: Annotated[dict[str, float], add_timings]
 
 
 @dataclass
@@ -60,6 +84,7 @@ class RagDeps:
     glossary: Glossary
     llm: BaseChatModel
     retrieve_k: int = 30
+    rerank_candidates: int = 12
     rerank_top_n: int = 5
     min_relevance: float = 0.3
     max_rewrites: int = 1
@@ -80,7 +105,8 @@ def build_graph(deps: RagDeps):
         return {"query": query, "sparse_query": sparse_query, "candidates": candidates}
 
     def rerank(state: RagState) -> RagState:
-        ranked = deps.reranker.rerank(state["query"], state["candidates"], deps.rerank_top_n)
+        candidates = state["candidates"][: deps.rerank_candidates]
+        ranked = deps.reranker.rerank(state["query"], candidates, deps.rerank_top_n)
         context = [d for d in ranked if d.score >= deps.min_relevance]
         top = ranked[0].score if ranked else 0.0
         return {"context": context, "top_score": top}
@@ -132,10 +158,10 @@ def build_graph(deps: RagDeps):
         }
 
     graph = StateGraph(RagState)
-    graph.add_node("retrieve", retrieve)
-    graph.add_node("rerank", rerank)
-    graph.add_node("rewrite", rewrite)
-    graph.add_node("generate", generate)
+    graph.add_node("retrieve", timed("retrieve", retrieve))
+    graph.add_node("rerank", timed("rerank", rerank))
+    graph.add_node("rewrite", timed("rewrite", rewrite))
+    graph.add_node("generate", timed("generate", generate))
     graph.add_node("abstain", abstain)
 
     graph.add_edge(START, "retrieve")

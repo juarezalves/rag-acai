@@ -13,11 +13,11 @@ from langchain_qdrant import SparseEmbeddings, SparseVector
 class FastEmbedDense(Embeddings):
     """Embeddings densos. Modelos E5 exigem os prefixos 'query:' e 'passage:'."""
 
-    def __init__(self, model_name: str, batch_size: int = 32):
+    def __init__(self, model_name: str, batch_size: int = 32, threads: int | None = None):
         from fastembed import TextEmbedding
 
         self.model_name = model_name
-        self._model = TextEmbedding(model_name)
+        self._model = TextEmbedding(model_name, threads=threads)
         self._batch_size = batch_size
         self._e5 = "e5" in model_name.lower()
 

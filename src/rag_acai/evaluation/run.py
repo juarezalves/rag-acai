@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from datetime import datetime
 from pathlib import Path
 
 from rag_acai.evaluation.dataset import EvalItem, load_dataset
 from rag_acai.evaluation.metrics import ItemResult, summarize
+
+log = logging.getLogger(__name__)
 
 
 def run_item(graph, item: EvalItem) -> ItemResult:
@@ -24,12 +27,26 @@ def run_item(graph, item: EvalItem) -> ItemResult:
         latency_s=elapsed,
         answer=state.get("answer", ""),
         contexts=[d.document.page_content for d in context],
+        timings=state.get("timings", {}),
     )
 
 
 def run_eval(graph, dataset_file: Path, out_dir: Path | None = None) -> dict:
     items = load_dataset(dataset_file)
-    results = [run_item(graph, item) for item in items]
+    results = []
+    for i, item in enumerate(items, start=1):
+        result = run_item(graph, item)
+        stages = " ".join(f"{k}={v:.1f}s" for k, v in result.timings.items())
+        log.info(
+            "[%d/%d] %s %s em %.1fs (%s)",
+            i,
+            len(items),
+            item.id,
+            result.status,
+            result.latency_s,
+            stages,
+        )
+        results.append(result)
     summary = summarize(results)
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -46,6 +63,7 @@ def run_eval(graph, dataset_file: Path, out_dir: Path | None = None) -> dict:
                     "fontes_citadas": r.cited_sources,
                     "resposta": r.answer,
                     "latencia_s": round(r.latency_s, 2),
+                    "tempo_por_etapa_s": {k: round(v, 2) for k, v in r.timings.items()},
                 }
                 for r in results
             ],

@@ -26,7 +26,7 @@ def make_index(settings: Settings) -> HybridIndex:
     return HybridIndex(
         client,
         settings.collection,
-        dense=FastEmbedDense(settings.dense_model),
+        dense=FastEmbedDense(settings.dense_model, threads=settings.onnx_threads),
         sparse=FastEmbedBM25(settings.sparse_model, settings.sparse_language),
     )
 
@@ -72,10 +72,16 @@ def get_graph():
     settings = get_settings()
     deps = RagDeps(
         index=make_index(settings),
-        reranker=FastEmbedReranker(settings.reranker_model),
+        reranker=FastEmbedReranker(
+            settings.reranker_model,
+            max_chars=settings.rerank_max_chars,
+            batch_size=settings.rerank_batch_size,
+            threads=settings.onnx_threads,
+        ),
         glossary=Glossary.from_yaml(settings.glossary_file),
         llm=make_llm(settings),
         retrieve_k=settings.retrieve_k,
+        rerank_candidates=settings.rerank_candidates,
         rerank_top_n=settings.rerank_top_n,
         min_relevance=settings.min_relevance,
         max_rewrites=settings.max_rewrites,

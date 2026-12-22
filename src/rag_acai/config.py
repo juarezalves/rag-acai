@@ -12,7 +12,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore"
+    )
 
     # Dados
     sources_file: Path = PROJECT_ROOT / "data" / "sources.yaml"
@@ -29,7 +31,12 @@ class Settings(BaseSettings):
     dense_model: str = "intfloat/multilingual-e5-large"
     sparse_model: str = "Qdrant/bm25"
     sparse_language: str = "portuguese"
-    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    # Versão INT8 do bge-reranker-v2-m3: 0,57 GB em vez de 2,27 GB. Na CPU de um notebook
+    # a versão FP32 ocupa tanta memória junto com o e5-large que o Windows passa a usar o
+    # disco como memória, e cada pergunta leva dezenas de segundos (veja o README).
+    reranker_model: str = "BAAI/bge-reranker-v2-m3-int8"
+    # Threads do onnxruntime por modelo. Vazio deixa o padrão (todos os núcleos).
+    onnx_threads: int | None = None
 
     # Chunking
     chunk_size: int = 1200
@@ -37,6 +44,12 @@ class Settings(BaseSettings):
 
     # Busca
     retrieve_k: int = 30
+    # Quantos dos candidatos fundidos por RRF vão para o reranker. O custo do cross-encoder
+    # cresce linearmente com esse número; os trechos relevantes quase sempre estão no topo do RRF.
+    rerank_candidates: int = 12
+    # Corta cada trecho antes do reranker: o custo da atenção cresce com o quadrado do tamanho.
+    rerank_max_chars: int = 900
+    rerank_batch_size: int = 8
     rerank_top_n: int = 5
     # Score do reranker já normalizado para 0..1 (sigmoide). Calibre no conjunto de avaliação.
     min_relevance: float = 0.3

@@ -22,6 +22,19 @@ class ItemResult:
     latency_s: float
     answer: str = ""
     contexts: list[str] = field(default_factory=list)
+    timings: dict[str, float] = field(default_factory=dict)  # segundos por etapa do grafo
+
+
+STAGES = ("retrieve", "rerank", "rewrite", "generate")
+
+
+def percentile(values: list[float], q: float) -> float:
+    """Percentil pelo vizinho mais próximo; suficiente para dezenas de perguntas."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, round(q * (len(ordered) - 1))))
+    return round(ordered[index], 2)
 
 
 def reciprocal_rank(expected: list[str], ranked: list[str]) -> float:
@@ -43,7 +56,7 @@ def summarize(results: list[ItemResult]) -> dict[str, float]:
     answered_inside = [r for r in inside if r.status == "answered"]
     cited = [s for r in answered_inside for s in r.cited_sources]
     cited_ok = sum(s in r.item.fontes_esperadas for r in answered_inside for s in r.cited_sources)
-    latencies = sorted(r.latency_s for r in results)
+    latencies = [r.latency_s for r in results]
 
     return {
         "perguntas": len(results),
@@ -52,5 +65,13 @@ def summarize(results: list[ItemResult]) -> dict[str, float]:
         "taxa_resposta_dentro": ratio(len(answered_inside), len(inside)),
         "taxa_abstencao_fora": ratio(sum(r.status == "abstained" for r in outside), len(outside)),
         "citacao_na_fonte_esperada": ratio(cited_ok, len(cited)),
-        "latencia_p50_s": round(latencies[len(latencies) // 2], 2) if latencies else 0.0,
+        "latencia_p50_s": percentile(latencies, 0.5),
+        "latencia_p95_s": percentile(latencies, 0.95),
+        **{
+            f"tempo_p50_{stage}_s": percentile(
+                [r.timings[stage] for r in results if stage in r.timings], 0.5
+            )
+            for stage in STAGES
+            if any(stage in r.timings for r in results)
+        },
     }
