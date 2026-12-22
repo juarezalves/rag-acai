@@ -36,6 +36,12 @@ from rag_acai.graph.prompts import (
     OFF_TOPIC_TOKEN,
     REWRITE_SYSTEM,
 )
+from rag_acai.graph.safety import (
+    PESTICIDE_MESSAGE,
+    PESTICIDE_REASON,
+    asks_pesticide_dose,
+    gives_pesticide_dose,
+)
 from rag_acai.retrieval.query_expansion import Glossary
 from rag_acai.retrieval.rerank import Reranker
 from rag_acai.retrieval.store import HybridIndex, ScoredDocument
@@ -75,6 +81,7 @@ class RagState(TypedDict, total=False):
     citations: list[Citation]
     status: Status
     abstain_reason: str
+    abstain_message: str
     timings: Annotated[dict[str, float], add_timings]
 
 
@@ -99,6 +106,14 @@ def _text(message) -> str:
 
 
 def build_graph(deps: RagDeps):
+    def guard(state: RagState) -> RagState:
+        if asks_pesticide_dose(state["question"]):
+            return {"abstain_reason": PESTICIDE_REASON, "abstain_message": PESTICIDE_MESSAGE}
+        return {}
+
+    def after_guard(state: RagState) -> Literal["retrieve", "abstain"]:
+        return "abstain" if state.get("abstain_reason") else "retrieve"
+
     def retrieve(state: RagState) -> RagState:
         query = state.get("query") or state["question"]
         sparse_query = deps.glossary.expand(query)
@@ -149,6 +164,13 @@ def build_graph(deps: RagDeps):
                 "status": "abstained",
                 "abstain_reason": "modelo não achou resposta nos trechos",
             }
+        if gives_pesticide_dose(raw):
+            # A pergunta não pediu dose, mas a resposta trouxe: troca pela mesma mensagem.
+            return {
+                "status": "abstained",
+                "abstain_reason": PESTICIDE_REASON,
+                "abstain_message": PESTICIDE_MESSAGE,
+            }
         answer, citations = validate_citations(raw, context)
         if not citations:
             # Resposta sem nenhuma fonte válida não chega ao produtor.
@@ -161,20 +183,22 @@ def build_graph(deps: RagDeps):
     def abstain(state: RagState) -> RagState:
         reason = state.get("abstain_reason") or "nenhum trecho passou do limiar de relevância"
         return {
-            "answer": ABSTAIN_MESSAGE,
+            "answer": state.get("abstain_message") or ABSTAIN_MESSAGE,
             "citations": [],
             "status": "abstained",
             "abstain_reason": reason,
         }
 
     graph = StateGraph(RagState)
+    graph.add_node("guard", guard)
     graph.add_node("retrieve", timed("retrieve", retrieve))
     graph.add_node("rerank", timed("rerank", rerank))
     graph.add_node("rewrite", timed("rewrite", rewrite))
     graph.add_node("generate", timed("generate", generate))
     graph.add_node("abstain", abstain)
 
-    graph.add_edge(START, "retrieve")
+    graph.add_edge(START, "guard")
+    graph.add_conditional_edges("guard", after_guard, ["retrieve", "abstain"])
     graph.add_edge("retrieve", "rerank")
     graph.add_conditional_edges("rerank", grade, ["generate", "rewrite", "abstain"])
     graph.add_conditional_edges("rewrite", after_rewrite, ["retrieve", "abstain"])

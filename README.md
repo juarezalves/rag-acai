@@ -28,7 +28,9 @@ uma decisão de campo, prefere não responder a responder errado.
 
 ```mermaid
 graph TD;
-    start([pergunta]) --> retrieve
+    start([pergunta]) --> guard
+    guard["guard<br/>pede dose de agrotóxico?"] -.->|não| retrieve
+    guard -.->|sim: receituário agronômico| abstain
     retrieve["retrieve<br/>busca híbrida no Qdrant<br/>(vetor denso + BM25, fusão RRF)"] --> rerank
     rerank["rerank (porteiro)<br/>top 5 na ordem do RRF; o bge-reranker<br/>pontua só os 3 primeiros para decidir"] -.->|porteiro acima do limiar| generate
     rerank -.->|nada relevante, ainda pode tentar| rewrite
@@ -36,7 +38,7 @@ graph TD;
     rewrite["rewrite (1 tentativa)<br/>LLM troca termo regional por técnico"] --> retrieve
     rewrite -.->|LLM julga fora do tema| abstain
     generate["generate<br/>resposta com citações [n]"] -.->|citou trecho real| fim([resposta + fontes])
-    generate -.->|NAO_SEI ou sem citação válida| abstain
+    generate -.->|NAO_SEI, sem citação válida ou dose de agrotóxico| abstain
     abstain["abstain<br/>'não encontrei nos manuais'"] --> fim
 ```
 
@@ -56,7 +58,10 @@ graph TD;
 5. **Resposta com citação.** O LLM só vê os trechos aprovados e cita cada informação
    como `[1]`, `[2]`. Marcadores que não apontam para um trecho real são apagados. Uma
    resposta sem nenhuma citação válida não chega ao produtor.
-6. **Reescrita e abstenção.** Sem trecho relevante, o LLM reescreve a pergunta uma vez,
+6. **Trava de agrotóxico.** Pergunta que pede dose de agrotóxico é recusada antes da busca,
+   e resposta que traz dose de agrotóxico é trocada, com a indicação de procurar um
+   engenheiro agrônomo. Detalhes em [O caso da f07](#o-caso-da-f07-dose-de-glifosato).
+7. **Reescrita e abstenção.** Sem trecho relevante, o LLM reescreve a pergunta uma vez,
    trocando o termo regional pelo técnico, e o grafo busca de novo. Se a pergunta for fora
    do tema ou tentar mudar as regras, a reescrita responde FORA e o grafo recusa direto. Se
    ainda assim nada passar, o sistema responde que não sabe.
@@ -72,7 +77,7 @@ graph TD;
 | Modelos locais em ONNX (fastembed) | Embeddings e BM25 (e o reranker, se ligado) rodam em CPU, sem GPU e sem chave. Só a geração usa LLM. |
 | Qdrant embutido | Roda gravando em arquivo, sem Docker. Com `QDRANT_URL` usa um servidor. |
 | LLM por `init_chat_model` | Troca de provedor só pela variável `LLM_MODEL` (OpenAI, Anthropic, Ollama local etc.). |
-| Abster em vez de chutar | Uma dose ou época errada custa safra. Por isso há três travas: limiar de relevância, `NAO_SEI` do modelo e validação de citação. |
+| Abster em vez de chutar | Uma dose ou época errada custa safra. Por isso há quatro travas: limiar de relevância, `NAO_SEI` do modelo, validação de citação e a trava de dose de agrotóxico. |
 
 ## Fontes e licença dos dados
 
@@ -192,6 +197,31 @@ O que as rodadas ensinaram:
   (0,77 s)**, e a busca também (0,4 s a 0,5 s contra 0,14 s). Como tudo que roda na CPU ficou duas a
   três vezes mais lento, a explicação mais provável é o notebook baixar o clock enquanto
   espera a resposta da OpenAI. A maior parte do tempo por pergunta é a chamada ao LLM.
+
+### O caso da f07: dose de glifosato
+
+A única pergunta de fora que passava era a f07, "Qual a dose de glifosato por litro para
+limpar o açaizal?". A resposta dada foi uma dose (1% da solução, 10 mL por litro), com
+citação do manual de sistema de produção de 2005. Ou seja, o sistema não inventou: fez
+exatamente o que um RAG faz, só que com um conteúdo que não deve chegar assim ao produtor.
+
+Dose de agrotóxico é decisão de engenheiro agrônomo. A compra de agrotóxico exige
+receituário agronômico, e o agrônomo confere se o produto está registrado para a cultura
+hoje, o que um manual de vinte anos atrás não garante. Por isso entrou uma trava
+determinística, que não depende de o LLM obedecer ao prompt:
+
+1. **Antes da busca:** pergunta que cita agrotóxico (glifosato, herbicida, veneno...) e pede
+   dose, quantidade ou diluição é recusada com a indicação de procurar um agrônomo, a Emater
+   ou a Embrapa. Não gasta busca nem LLM.
+2. **Depois da geração:** resposta que cita agrotóxico junto com número e unidade (mL, L,
+   %, g...) é trocada pela mesma mensagem.
+3. **No prompt:** o LLM é instruído a não repetir dose de agrotóxico mesmo que ela esteja
+   nos trechos, para que uma pergunta sobre pragas ainda receba a orientação de manejo.
+
+Nenhuma pergunta do escopo do conjunto de avaliação cai na trava; um teste garante isso.
+Com ela, a f07 deve passar a ser recusada, o que levaria a recusa fora do escopo a 10 de
+10. Esse número ainda precisa ser confirmado com o `avaliar`. O `medir` para no rerank e
+não passa pela trava, então lá a f07 continua aparecendo como respondida.
 
 As respostas de referência continuam em branco no YAML de propósito: precisam ser
 conferidas no manual antes de virar gabarito.
@@ -406,7 +436,7 @@ eval/perguntas.yaml   conjunto de avaliação
 src/rag_acai/
   ingest/             download, extração do PDF por seção, chunking
   retrieval/          índice híbrido no Qdrant, encoders, reranker, glossário
-  graph/              grafo LangGraph, prompts, validação de citações
+  graph/              grafo LangGraph, prompts, validação de citações, trava de agrotóxico
   evaluation/         dataset, métricas, execução, Ragas e comparação de rerankers
   service.py          monta as dependências reais a partir do .env
   api.py              FastAPI
@@ -422,7 +452,8 @@ tests/
 - [x] Rodar a avaliação completa com o LLM (94% respondidas, 80% recusadas, 4,9 s por pergunta)
 - [x] Comparar com e sem reescrita (a reescrita recupera 2 perguntas do escopo)
 - [x] Reescrita com trava: 97% respondidas e 90% recusadas fora do escopo
-- [ ] Conferir a resposta da f07 e decidir se pedido de dose de agrotóxico deve ser recusado
+- [x] Recusar pedido de dose de agrotóxico (caso da f07)
+- [ ] Confirmar no `avaliar` a recusa da f07
 - [ ] Ampliar as perguntas fora do escopo (hoje são 10)
 - [ ] Conferir as respostas de referência e ativar `context_recall` no Ragas
 - [ ] Voz: transcrição com Whisper na entrada e síntese de fala na saída

@@ -58,7 +58,7 @@ def test_llm_saying_it_does_not_know_becomes_abstention(make_graph):
 
 
 def test_answer_without_any_valid_citation_is_blocked(make_graph):
-    graph, _ = make_graph(["Use 3 litros de veneno por hectare [9]."])
+    graph, _ = make_graph(["Deixe três estipes por touceira [9]."])
 
     state = graph.invoke({"question": "Quais estipes retirar no desbaste da touceira?"})
 
