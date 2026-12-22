@@ -71,7 +71,10 @@ class Settings(BaseSettings):
     # Limiar de relevância sem reranker: cosseno entre pergunta e trecho no modelo denso.
     # Calibre com `rag-acai medir`, que sugere o valor que melhor equilibra hit@k e abstenção.
     min_dense_score: float = 0.80
-    max_rewrites: int = 1
+    # Reescrita da pergunta pelo LLM quando nada passa do limiar. Desligada por padrão: na
+    # avaliação completa ela não recuperou nenhuma pergunta do escopo, custou ~1,3 s em cada
+    # recusa e transformou um pedido fora do tema (f10) numa busca que passou pelo porteiro.
+    max_rewrites: int = 0
 
     @property
     def uses_reranker(self) -> bool:

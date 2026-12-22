@@ -33,6 +33,7 @@ from rag_acai.graph.prompts import (
     ABSTAIN_MESSAGE,
     ANSWER_SYSTEM,
     ANSWER_USER,
+    OFF_TOPIC_TOKEN,
     REWRITE_SYSTEM,
 )
 from rag_acai.retrieval.query_expansion import Glossary
@@ -120,8 +121,17 @@ def build_graph(deps: RagDeps):
 
     def rewrite(state: RagState) -> RagState:
         msg = deps.llm.invoke([SystemMessage(REWRITE_SYSTEM), HumanMessage(state["question"])])
-        new_query = _text(msg).strip().splitlines()[0] if _text(msg).strip() else state["question"]
-        return {"query": new_query, "attempts": state.get("attempts", 0) + 1}
+        text = _text(msg).strip()
+        new_query = text.splitlines()[0].strip() if text else state["question"]
+        update: RagState = {"query": new_query, "attempts": state.get("attempts", 0) + 1}
+        if new_query.upper() == OFF_TOPIC_TOKEN:
+            # O LLM julgou a pergunta fora do tema (ou uma tentativa de mudar as regras):
+            # recusa direto, sem buscar de novo com uma consulta inventada.
+            update["abstain_reason"] = "reescrita julgou a pergunta fora do tema"
+        return update
+
+    def after_rewrite(state: RagState) -> Literal["retrieve", "abstain"]:
+        return "abstain" if state.get("abstain_reason") else "retrieve"
 
     def generate(state: RagState) -> RagState:
         context = state["context"]
@@ -167,7 +177,7 @@ def build_graph(deps: RagDeps):
     graph.add_edge(START, "retrieve")
     graph.add_edge("retrieve", "rerank")
     graph.add_conditional_edges("rerank", grade, ["generate", "rewrite", "abstain"])
-    graph.add_edge("rewrite", "retrieve")
+    graph.add_conditional_edges("rewrite", after_rewrite, ["retrieve", "abstain"])
     graph.add_conditional_edges("generate", after_generate, ["abstain", END])
     graph.add_edge("abstain", END)
     return graph.compile()

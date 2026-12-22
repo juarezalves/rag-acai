@@ -8,6 +8,8 @@ pergunta original.
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import math
 import uuid
 import warnings
@@ -148,4 +150,14 @@ def make_client(url: str | None, api_key: str | None, path: str | None) -> Qdran
         return QdrantClient(url=url, api_key=api_key)
     if path in (None, ":memory:"):
         return QdrantClient(location=":memory:")
-    return QdrantClient(path=path)
+    client = QdrantClient(path=path)
+    # O modo embutido trava o arquivo do índice. Fechar no atexit, antes de o Python
+    # começar a desmontar os módulos, evita o aviso "sys.meta_path is None" na saída.
+    atexit.register(_close_quietly, client)
+    return client
+
+
+def _close_quietly(client: QdrantClient) -> None:
+    # Fechar na saída nunca deve derrubar o programa.
+    with contextlib.suppress(Exception):
+        client.close()
