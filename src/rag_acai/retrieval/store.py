@@ -8,6 +8,7 @@ pergunta original.
 
 from __future__ import annotations
 
+import math
 import uuid
 import warnings
 from collections.abc import Sequence
@@ -26,6 +27,14 @@ SPARSE = "sparse"
 class ScoredDocument:
     document: Document
     score: float
+
+
+def cosine(a: Sequence[float], b: Sequence[float] | None) -> float:
+    if not b:
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return round(dot / norm, 4) if norm else 0.0
 
 
 def point_id(chunk_id: str) -> str:
@@ -119,14 +128,18 @@ class HybridIndex:
             query=models.FusionQuery(fusion=models.Fusion.RRF),
             limit=k,
             with_payload=True,
+            with_vectors=[DENSE],
         )
-        return [
-            ScoredDocument(
-                Document(page_content=p.payload["page_content"], metadata=p.payload["metadata"]),
-                p.score,
+        docs = []
+        for p in result.points:
+            # O score do RRF só ordena; a similaridade de cosseno com o vetor denso diz o quanto
+            # o trecho é parecido com a pergunta e serve de limiar de relevância sem reranker.
+            vector = p.vector.get(DENSE) if isinstance(p.vector, dict) else None
+            metadata = {**p.payload["metadata"], "dense_score": cosine(dense_vec, vector)}
+            docs.append(
+                ScoredDocument(Document(p.payload["page_content"], metadata=metadata), p.score)
             )
-            for p in result.points
-        ]
+        return docs
 
 
 def make_client(url: str | None, api_key: str | None, path: str | None) -> QdrantClient:

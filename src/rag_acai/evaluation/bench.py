@@ -8,9 +8,12 @@ até o rerank e mede:
 - hit@k e MRR nas perguntas dentro do escopo;
 - abstenção nas perguntas fora do escopo (nenhum trecho acima do limiar).
 
-A linha "nenhum" usa só a ordem da fusão RRF, sem reranker. Ela mostra quanto o
-reranker acrescenta em qualidade, mas não tem como abster: o score do RRF não é
-uma medida de relevância, então a abstenção aparece como "n/a".
+A configuração "nenhum" usa a ordem da fusão RRF, sem reranker, e a similaridade
+densa (cosseno) como limiar de relevância. Ela roda uma vez para cada limiar, e
+`suggest_dense_threshold` escolhe o que melhor equilibra hit@k e abstenção.
+
+Para a comparação ser justa, hit@k conta só as perguntas em que algum trecho passou
+do limiar: uma pergunta dentro do escopo que o sistema recusou conta como erro.
 """
 
 from __future__ import annotations
@@ -26,15 +29,17 @@ from rag_acai.retrieval.rerank import Reranker
 from rag_acai.retrieval.store import HybridIndex
 
 NO_RERANKER = "nenhum"
+DENSE_CONFIG_NAME = "sem reranker (RRF + limiar denso)"
 
 
 @dataclass
 class BenchConfig:
     name: str
-    reranker: Reranker | None  # None = sem reranker, só a ordem do RRF
+    reranker: Reranker
     candidates: int
+    threshold: float = 0.0
     max_chars: int | str = "-"
-    threads: int | str = "padrão"
+    threads: int | str = "-"
 
 
 def bench_retrieval(
@@ -44,15 +49,14 @@ def bench_retrieval(
     items: Sequence[EvalItem],
     retrieve_k: int = 30,
     top_n: int = 5,
-    min_relevance: float = 0.3,
 ) -> dict[str, float | str | int]:
     retrieve_times, rerank_times = [], []
-    hits, rr, inside = 0, 0.0, 0
+    hits, rr, inside, answered = 0, 0.0, 0, 0
     abstained, outside = 0, 0
     reranker = config.reranker
 
     # Uma pergunta de aquecimento: a primeira chamada carrega o modelo e não deve contar.
-    if items and reranker is not None:
+    if items:
         warm = index.search(items[0].pergunta, k=retrieve_k)
         reranker.rerank(items[0].pergunta, warm[: config.candidates], top_n)
 
@@ -62,17 +66,15 @@ def bench_retrieval(
             item.pergunta, sparse_query=glossary.expand(item.pergunta), k=retrieve_k
         )
         mid = time.perf_counter()
-        if reranker is None:
-            context = [d.document.metadata["source_id"] for d in candidates[:top_n]]
-        else:
-            ranked = reranker.rerank(item.pergunta, candidates[: config.candidates], top_n)
-            context = [d.document.metadata["source_id"] for d in ranked if d.score >= min_relevance]
+        ranked = reranker.rerank(item.pergunta, candidates[: config.candidates], top_n)
+        context = [d.document.metadata["source_id"] for d in ranked if d.score >= config.threshold]
         end = time.perf_counter()
         retrieve_times.append(mid - start)
         rerank_times.append(end - mid)
 
         if item.escopo == "dentro":
             inside += 1
+            answered += bool(context)
             hits += any(s in item.fontes_esperadas for s in context)
             rr += reciprocal_rank(item.fontes_esperadas, context)
         else:
@@ -83,16 +85,27 @@ def bench_retrieval(
         "configuracao": config.name,
         "threads": config.threads,
         "max_chars": config.max_chars,
-        "candidatos": config.candidates if reranker is not None else "-",
+        "candidatos": config.candidates,
+        "limiar": config.threshold,
         "busca_p50_s": percentile(retrieve_times, 0.5),
         "rerank_p50_s": percentile(rerank_times, 0.5),
         "rerank_p95_s": percentile(rerank_times, 0.95),
         "hit_at_k": round(hits / inside, 3) if inside else 0.0,
         "mrr": round(rr / inside, 3) if inside else 0.0,
-        "abstencao_fora": (
-            "n/a" if reranker is None else round(abstained / outside, 3) if outside else 0.0
-        ),
+        "responde_dentro": round(answered / inside, 3) if inside else 0.0,
+        "abstencao_fora": round(abstained / outside, 3) if outside else 0.0,
     }
+
+
+def suggest_dense_threshold(rows: list[dict], dense_name: str) -> dict | None:
+    """Entre as linhas sem reranker com limiar, a que maximiza hit@k + abstenção fora.
+
+    Empate: fica o limiar menor, que recusa menos perguntas legítimas.
+    """
+    candidates = [r for r in rows if r["configuracao"] == dense_name and r["limiar"] > 0]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda r: (r["hit_at_k"] + r["abstencao_fora"], -r["limiar"]))
 
 
 def to_markdown(rows: list[dict]) -> str:

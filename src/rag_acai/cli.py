@@ -64,10 +64,17 @@ def _medir(args: argparse.Namespace) -> int:
     import gc
     from datetime import datetime
 
-    from rag_acai.evaluation.bench import NO_RERANKER, BenchConfig, bench_retrieval, to_markdown
+    from rag_acai.evaluation.bench import (
+        DENSE_CONFIG_NAME,
+        NO_RERANKER,
+        BenchConfig,
+        bench_retrieval,
+        suggest_dense_threshold,
+        to_markdown,
+    )
     from rag_acai.evaluation.dataset import load_dataset
     from rag_acai.retrieval.query_expansion import Glossary
-    from rag_acai.retrieval.rerank import FastEmbedReranker
+    from rag_acai.retrieval.rerank import DenseScoreGate, FastEmbedReranker
     from rag_acai.service import make_index
 
     s = get_settings()
@@ -77,22 +84,17 @@ def _medir(args: argparse.Namespace) -> int:
     index = make_index(s)
     glossary = Glossary.from_yaml(s.glossary_file)
 
-    def ints(text: str) -> list[int]:
-        return [int(x) for x in text.split(",") if x.strip()]
+    def numbers(text: str, kind=int) -> list:
+        return [kind(x) for x in text.split(",") if x.strip()]
 
-    candidates = ints(args.candidatos)
-    max_chars = ints(args.max_chars) or [s.rerank_max_chars]
-    threads: list[int | None] = ints(args.threads) or [s.onnx_threads]
+    candidates = numbers(args.candidatos) or [s.rerank_candidates]
+    max_chars = numbers(args.max_chars) or [s.rerank_max_chars]
+    threads: list[int | None] = numbers(args.threads) or [s.reranker_threads]
+    dense_thresholds = numbers(args.limiares_densos, float) or [s.min_dense_score]
 
     def run(config: BenchConfig) -> None:
         row = bench_retrieval(
-            index,
-            glossary,
-            config,
-            items,
-            retrieve_k=s.retrieve_k,
-            top_n=s.rerank_top_n,
-            min_relevance=s.min_relevance,
+            index, glossary, config, items, retrieve_k=s.retrieve_k, top_n=s.rerank_top_n
         )
         print(json.dumps(row, ensure_ascii=False), flush=True)
         rows.append(row)
@@ -100,18 +102,29 @@ def _medir(args: argparse.Namespace) -> int:
     rows: list[dict] = []
     for model in (m.strip() for m in args.rerankers.split(",") if m.strip()):
         if model == NO_RERANKER:
-            run(BenchConfig("sem reranker (ordem do RRF)", None, 0))
+            for t in dense_thresholds:
+                run(BenchConfig(DENSE_CONFIG_NAME, DenseScoreGate(), s.rerank_candidates, t))
             continue
         for n_threads in threads:
             reranker = FastEmbedReranker(model, batch_size=s.rerank_batch_size, threads=n_threads)
             for chars in max_chars:
                 reranker.max_chars = chars
                 for n in candidates:
-                    run(BenchConfig(model, reranker, n, chars, n_threads or "padrão"))
+                    run(
+                        BenchConfig(
+                            model, reranker, n, s.min_relevance, chars, n_threads or "padrão"
+                        )
+                    )
             del reranker  # libera a memória antes de carregar o próximo modelo
             gc.collect()
 
     table = to_markdown(rows)
+    best = suggest_dense_threshold(rows, DENSE_CONFIG_NAME)
+    if best:
+        table += (
+            f"\n\nLimiar denso sugerido: MIN_DENSE_SCORE={best['limiar']} "
+            f"(hit@k {best['hit_at_k']}, abstenção fora {best['abstencao_fora']})."
+        )
     print("\n" + table)
     out = PROJECT_ROOT / "eval" / "resultados"
     out.mkdir(parents=True, exist_ok=True)
@@ -154,12 +167,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--rerankers",
         default="nenhum,BAAI/bge-reranker-v2-m3-int8",
-        help="modelos separados por vírgula; 'nenhum' mede só a ordem do RRF",
+        help="modelos separados por vírgula; 'nenhum' usa a ordem do RRF com limiar denso",
     )
-    p.add_argument("--candidatos", default="6,8", help="candidatos por pergunta, ex.: 6,8,12")
-    p.add_argument("--max-chars", default="400,600", help="corte de cada trecho antes do reranker")
+    p.add_argument("--candidatos", default="", help="candidatos do reranker, ex.: 6,8,12")
+    p.add_argument("--max-chars", default="", help="corte de cada trecho antes do reranker")
+    p.add_argument("--threads", default="", help="threads do reranker, ex.: 2,4,8")
     p.add_argument(
-        "--threads", default="", help="threads do onnxruntime, ex.: 2,4,8 (vazio = padrão)"
+        "--limiares-densos",
+        default="0,0.76,0.78,0.80,0.82,0.84,0.86",
+        help="limiares de cosseno testados sem reranker",
     )
     p.add_argument("--limite", type=int, default=0, help="usa só as N primeiras perguntas")
     p.set_defaults(func=_medir)

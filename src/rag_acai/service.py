@@ -65,25 +65,34 @@ def ingest(settings: Settings | None = None) -> dict[str, int]:
     return per_source
 
 
+def make_relevance(settings: Settings):
+    """Devolve (reranker, limiar). Sem reranker, a relevância vem da similaridade densa."""
+    from rag_acai.retrieval.rerank import DenseScoreGate, FastEmbedReranker
+
+    if not settings.uses_reranker:
+        return DenseScoreGate(), settings.min_dense_score
+    reranker = FastEmbedReranker(
+        settings.reranker_model,
+        max_chars=settings.rerank_max_chars,
+        batch_size=settings.rerank_batch_size,
+        threads=settings.reranker_threads,
+    )
+    return reranker, settings.min_relevance
+
+
 @lru_cache
 def get_graph():
-    from rag_acai.retrieval.rerank import FastEmbedReranker
-
     settings = get_settings()
+    reranker, threshold = make_relevance(settings)
     deps = RagDeps(
         index=make_index(settings),
-        reranker=FastEmbedReranker(
-            settings.reranker_model,
-            max_chars=settings.rerank_max_chars,
-            batch_size=settings.rerank_batch_size,
-            threads=settings.onnx_threads,
-        ),
+        reranker=reranker,
         glossary=Glossary.from_yaml(settings.glossary_file),
         llm=make_llm(settings),
         retrieve_k=settings.retrieve_k,
         rerank_candidates=settings.rerank_candidates,
         rerank_top_n=settings.rerank_top_n,
-        min_relevance=settings.min_relevance,
+        min_relevance=threshold,
         max_rewrites=settings.max_rewrites,
     )
     return build_graph(deps)

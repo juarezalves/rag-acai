@@ -24,7 +24,7 @@ uma decisão de campo, prefere não responder a responder errado.
 graph TD;
     start([pergunta]) --> retrieve
     retrieve["retrieve<br/>busca híbrida no Qdrant<br/>(vetor denso + BM25, fusão RRF)"] --> rerank
-    rerank["rerank<br/>bge-reranker-v2-m3<br/>top 5, score 0..1"] -.->|algum trecho acima do limiar| generate
+    rerank["rerank<br/>top 5 do RRF com limiar no cosseno denso<br/>(reranker cross-encoder opcional)"] -.->|algum trecho acima do limiar| generate
     rerank -.->|nada relevante, ainda pode tentar| rewrite
     rerank -.->|nada relevante, sem tentativas| abstain
     rewrite["rewrite<br/>LLM troca termo regional por técnico"] --> retrieve
@@ -41,9 +41,11 @@ graph TD;
 3. **Glossário regional.** Antes da busca por palavra-chave, a pergunta ganha os
    sinônimos de [`data/glossario.yaml`](data/glossario.yaml): "moita" puxa "touceira" e
    "perfilhos". É barato, editável e não depende de LLM.
-4. **Reranker.** Um cross-encoder multilíngue (bge-reranker-v2-m3 em INT8) reordena os 8
-   primeiros candidatos da fusão e fica com os 5 melhores. O score vai para 0..1, e só passa
-   quem fica acima do limiar. Veja [Latência na CPU](#latência-na-cpu) para o porquê desses números.
+4. **Relevância.** Os 5 primeiros da fusão RRF vão para o LLM, mas só os que passam de um
+   limiar de similaridade com a pergunta (cosseno no modelo denso). É esse limiar que faz o
+   sistema dizer "não sei" fora do escopo. Um reranker cross-encoder (bge-reranker-v2-m3 em
+   INT8) pode ser ligado no `.env`, mas ficou desligado por padrão depois da medição em
+   [Latência na CPU](#latência-na-cpu).
 5. **Resposta com citação.** O LLM só vê os trechos aprovados e cita cada informação
    como `[1]`, `[2]`. Marcadores que não apontam para um trecho real são apagados. Uma
    resposta sem nenhuma citação válida não chega ao produtor.
@@ -56,12 +58,12 @@ graph TD;
 | --- | --- |
 | LangGraph em vez de CrewAI | O fluxo é fixo (buscar, checar, responder ou abster). Um grafo de estados dá controle, novas tentativas e rastreio. Vários agentes com papéis só deixariam um RAG menos previsível. |
 | Busca híbrida | Embedding tropeça em nome próprio e termo exato ("Euterpe precatoria", "BRS Pará"). BM25 pega esses casos. |
-| Reranker cross-encoder | Contexto menor e mais certo: a resposta melhora e o custo de tokens cai. Também dá o score usado para decidir se há fonte. |
-| Reranker em INT8, só nos 8 primeiros | É a etapa mais cara na CPU. A versão quantizada e menos candidatos deixam a pergunta viável num notebook comum, com a medição abaixo. |
-| Modelos locais em ONNX (fastembed) | Embeddings, BM25 e reranker rodam em CPU, sem GPU e sem chave. Só a geração usa LLM. |
+| Sem reranker por padrão | Medido num notebook com CPU, a ordem da fusão RRF achou a fonte certa em mais perguntas que o reranker e custa zero, contra 2,6 s por pergunta. O reranker continua disponível para quem tem GPU ou outro conjunto de dados. |
+| Limiar no cosseno denso | Sem reranker falta um score de relevância. O cosseno entre pergunta e trecho cumpre esse papel, e o `medir` escolhe o limiar no conjunto de avaliação. |
+| Modelos locais em ONNX (fastembed) | Embeddings e BM25 (e o reranker, se ligado) rodam em CPU, sem GPU e sem chave. Só a geração usa LLM. |
 | Qdrant embutido | Roda gravando em arquivo, sem Docker. Com `QDRANT_URL` usa um servidor. |
 | LLM por `init_chat_model` | Troca de provedor só pela variável `LLM_MODEL` (OpenAI, Anthropic, Ollama local etc.). |
-| Abster em vez de chutar | Uma dose ou época errada custa safra. Por isso há três travas: limiar do reranker, `NAO_SEI` do modelo e validação de citação. |
+| Abster em vez de chutar | Uma dose ou época errada custa safra. Por isso há três travas: limiar de relevância, `NAO_SEI` do modelo e validação de citação. |
 
 ## Fontes e licença dos dados
 
@@ -163,37 +165,66 @@ O que a tabela mostra:
 - Passar de 12 para 20 candidatos dobra o tempo e não muda o hit@k. Os trechos certos já
   estão no topo da fusão RRF.
 - O Jina é só um pouco mais rápido e abstém pior fora do escopo (0,8 contra 0,9). Como a
-  abstenção é o que evita resposta errada para o produtor, o INT8 do bge fica como padrão.
+  abstenção é o que evita resposta errada para o produtor, o INT8 do bge ficou como padrão
+  nessa rodada.
 
-**Segunda rodada: 8 candidatos e trechos de 600 caracteres.** Com custo por par constante,
-8 candidatos em vez de 12 cortam um terço do tempo, e trechos de 600 em vez de 900
-caracteres reduzem o custo de cada par. A meta é ficar perto de 1 a 2 s de rerank por
-pergunta nesse notebook, sem perder hit@k nem abstenção. Os números da segunda rodada
-entram aqui depois de rodar o comando abaixo.
+**Segunda rodada: 8 candidatos, trechos de 600 caracteres e threads.** O `medir` ganhou uma
+linha sem reranker, que usa só a ordem da fusão RRF:
+
+| Configuração | Threads | Candidatos | Rerank p50 | Rerank p95 | hit@k | MRR | Abstenção fora |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| sem reranker (ordem do RRF) | - | - | 0 s | 0 s | 0,944 | 0,903 | n/a |
+| bge-reranker-v2-m3-int8 | 2 | 8 | 4,41 s | 6,76 s | 0,833 | 0,801 | 0,9 |
+| bge-reranker-v2-m3-int8 | 4 | 8 | 2,62 s | 4,24 s | 0,833 | 0,801 | 0,9 |
+| bge-reranker-v2-m3-int8 | 8 | 8 | 3,31 s | 5,39 s | 0,833 | 0,801 | 0,9 |
+
+A descoberta: **sem reranker, a busca achou a fonte certa em mais perguntas** (hit@k 0,944
+contra 0,833) e a coloca mais no alto (MRR 0,903 contra 0,801), sem custo nenhum. Com
+reranker, 4 threads foi o mais rápido; 8 threads perde para 4, provavelmente por passar do
+número de núcleos físicos do notebook.
+
+Dois cuidados ao ler a tabela:
+
+- Nessa rodada, o hit@k do reranker contava como erro a pergunta que ele recusou por ficar
+  abaixo do limiar, e o da linha sem reranker não tinha limiar. A comparação justa é a da
+  terceira rodada.
+- O hit@k mede se o trecho veio do manual certo, não se é o melhor trecho do manual. O
+  reranker pode ganhar em precisão dentro do documento, o que este conjunto de avaliação
+  ainda não mede.
+
+O que faltava sem reranker era o score para dizer "não sei" fora do escopo: o score do RRF
+só ordena. Por isso agora cada trecho carrega o cosseno entre a pergunta e o trecho no
+modelo denso, e um limiar nele faz a abstenção.
+
+**Terceira rodada: limiar no cosseno denso.** O padrão passou a ser sem reranker, com
+`MIN_DENSE_SCORE` como limiar. O `medir` testa vários limiares e sugere o que maximiza
+hit@k mais abstenção fora do escopo. Agora todas as linhas aplicam limiar, e a coluna
+`responde_dentro` mostra quantas perguntas legítimas passaram dele. Os números entram aqui
+depois de rodar `rag-acai medir`.
 
 Tudo é configurável no `.env`:
 
 | Variável | Padrão | Efeito |
 | --- | --- | --- |
-| `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3-int8` | O mesmo modelo quantizado: 0,57 GB em vez de 2,27 GB. O score e o limiar `MIN_RELEVANCE` continuam valendo. |
-| `RERANK_CANDIDATES` | `8` | Quantos dos 30 candidatos da fusão RRF vão para o reranker. É o que mais pesa no tempo. |
-| `RERANK_MAX_CHARS` | `600` | Corte de cada trecho antes do reranker. O começo já traz o título da seção e o assunto. |
-| `RERANK_BATCH_SIZE` | `8` | Lotes menores mantêm baixa a memória de trabalho do onnxruntime. |
-| `ONNX_THREADS` | vazio | Threads do onnxruntime por modelo. Vazio usa o padrão; vale testar o número de núcleos físicos. |
+| `MIN_DENSE_SCORE` | `0.80` | Limiar de cosseno sem reranker. Use o valor que o `medir` sugerir. |
+| `RERANKER_MODEL` | `nenhum` | `BAAI/bge-reranker-v2-m3-int8` liga o reranker. Aí o limiar passa a ser `MIN_RELEVANCE` (score 0..1). |
+| `RERANKER_THREADS` | `4` | Threads do onnxruntime do reranker; 4 foi o mais rápido no notebook de referência. |
+| `RERANK_CANDIDATES` | `8` | Quantos dos 30 candidatos vão para o reranker, quando ligado. |
+| `RERANK_MAX_CHARS` | `600` | Corte de cada trecho antes do reranker. |
+| `ONNX_THREADS` | vazio | Threads do modelo denso. |
 
 ### Como medir na sua máquina
 
 ```bash
-rag-acai medir                                        # sem reranker x INT8, 6 e 8 candidatos, 400 e 600 caracteres
-rag-acai medir --candidatos 8 --max-chars 600 --threads 2,4,8   # efeito das threads
-rag-acai medir --rerankers BAAI/bge-reranker-v2-m3 --candidatos 30 --max-chars 900 --limite 5   # a versão antiga
+rag-acai medir                                            # limiares densos e reranker INT8 com 4 threads
+rag-acai medir --rerankers nenhum                         # só os limiares densos, em menos de 1 minuto
+rag-acai medir --rerankers BAAI/bge-reranker-v2-m3-int8 --threads 2,4,8 --candidatos 6,8
 ```
 
 O `medir` roda as perguntas só até o reranker, sem chamar o LLM, e grava em
 `eval/resultados/latencia-*.md` uma tabela com tempo de busca e de rerank (p50 e p95),
-hit@k, MRR e abstenção fora do escopo para cada configuração. A linha "sem reranker" usa só
-a ordem da fusão RRF: mostra quanto o reranker acrescenta em qualidade, mas não consegue
-abster, porque o score do RRF não mede relevância.
+hit@k, MRR, `responde_dentro` e abstenção fora do escopo para cada configuração, e termina
+com o limiar denso sugerido.
 
 O `avaliar` também mostra o progresso pergunta a pergunta e registra no resumo a latência
 total (p50 e p95) e o p50 de cada etapa do grafo: `retrieve`, `rerank`, `rewrite` e `generate`.
@@ -235,8 +266,8 @@ tests/
 ## Roteiro
 
 - [x] MVP: açaí, texto, citação e abstenção
-- [x] Deixar o reranker viável na CPU de um notebook
-- [ ] Rodar a avaliação com os manuais e calibrar `MIN_RELEVANCE`
+- [x] Medir a latência na CPU e tirar o reranker do caminho padrão
+- [ ] Calibrar `MIN_DENSE_SCORE` com os manuais e rodar a avaliação completa
 - [ ] Conferir as respostas de referência e ativar `context_recall` no Ragas
 - [ ] Voz: transcrição com Whisper na entrada e síntese de fala na saída
 - [ ] Canal: WhatsApp Cloud API chamando `/perguntar`

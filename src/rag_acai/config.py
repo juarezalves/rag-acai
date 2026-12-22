@@ -31,11 +31,14 @@ class Settings(BaseSettings):
     dense_model: str = "intfloat/multilingual-e5-large"
     sparse_model: str = "Qdrant/bm25"
     sparse_language: str = "portuguese"
-    # Versão INT8 do bge-reranker-v2-m3: 0,57 GB em vez de 2,27 GB. Na CPU de um notebook
-    # a versão FP32 ocupa tanta memória junto com o e5-large que o Windows passa a usar o
-    # disco como memória, e cada pergunta leva dezenas de segundos (veja o README).
-    reranker_model: str = "BAAI/bge-reranker-v2-m3-int8"
-    # Threads do onnxruntime por modelo. Vazio deixa o padrão (todos os núcleos).
+    # Reranker é opcional. Na medição em CPU, a ordem da fusão RRF teve hit@k e MRR maiores
+    # que o bge-reranker-v2-m3-int8 e custa zero; por isso o padrão é "nenhum". Para ligar:
+    # RERANKER_MODEL=BAAI/bge-reranker-v2-m3-int8 (veja a seção Latência na CPU do README).
+    reranker_model: str = "nenhum"
+    # 4 threads foi o mais rápido no notebook de referência: 2,6 s, contra 4,4 s com 2
+    # e 3,3 s com 8.
+    reranker_threads: int | None = 4
+    # Threads do onnxruntime do modelo denso. Vazio deixa o padrão (todos os núcleos).
     onnx_threads: int | None = None
 
     # Chunking
@@ -52,9 +55,16 @@ class Settings(BaseSettings):
     rerank_max_chars: int = 600
     rerank_batch_size: int = 8
     rerank_top_n: int = 5
-    # Score do reranker já normalizado para 0..1 (sigmoide). Calibre no conjunto de avaliação.
+    # Limiar de relevância com reranker: score do cross-encoder normalizado para 0..1 (sigmoide).
     min_relevance: float = 0.3
+    # Limiar de relevância sem reranker: cosseno entre pergunta e trecho no modelo denso.
+    # Calibre com `rag-acai medir`, que sugere o valor que melhor equilibra hit@k e abstenção.
+    min_dense_score: float = 0.80
     max_rewrites: int = 1
+
+    @property
+    def uses_reranker(self) -> bool:
+        return self.reranker_model.strip().lower() not in ("", "nenhum", "none")
 
     # LLM no formato "provedor:modelo" do init_chat_model do LangChain,
     # por exemplo "openai:gpt-4.1-mini", "anthropic:claude-haiku-4-5" ou "ollama:qwen2.5:7b".

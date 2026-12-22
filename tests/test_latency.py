@@ -1,10 +1,16 @@
 """Medição de tempo por etapa, limite de candidatos e comparação de rerankers."""
 
-from rag_acai.evaluation.bench import BenchConfig, bench_retrieval, to_markdown
+from rag_acai.evaluation.bench import (
+    DENSE_CONFIG_NAME,
+    BenchConfig,
+    bench_retrieval,
+    suggest_dense_threshold,
+    to_markdown,
+)
 from rag_acai.evaluation.dataset import EvalItem
 from rag_acai.evaluation.metrics import ItemResult, percentile, summarize
 from rag_acai.graph.build import add_timings
-from rag_acai.retrieval.rerank import FastEmbedReranker
+from rag_acai.retrieval.rerank import DenseScoreGate, FastEmbedReranker
 from rag_acai.retrieval.store import ScoredDocument
 from tests.conftest import SYNTHETIC_CORPUS, OverlapReranker
 
@@ -85,40 +91,96 @@ def test_summary_reports_percentiles_per_stage():
     assert percentile([], 0.5) == 0.0
 
 
-def test_bench_measures_speed_and_quality(index, glossary):
-    items = [
-        EvalItem(
-            id="a",
-            pergunta="Quais estipes retirar no desbaste da touceira?",
-            escopo="dentro",
-            topico="manejo",
-            fontes_esperadas=["manual-manejo"],
-        ),
-        EvalItem(id="b", pergunta="Qual o preço do dólar?", escopo="fora", topico="x"),
-    ]
+ITEMS = [
+    EvalItem(
+        id="a",
+        pergunta="Quais estipes retirar no desbaste da touceira?",
+        escopo="dentro",
+        topico="manejo",
+        fontes_esperadas=["manual-manejo"],
+    ),
+    EvalItem(id="b", pergunta="Qual o preço do dólar?", escopo="fora", topico="x"),
+]
 
-    row = bench_retrieval(index, glossary, BenchConfig("sobreposicao", OverlapReranker(), 3), items)
+
+def test_bench_measures_speed_and_quality(index, glossary):
+    config = BenchConfig("sobreposicao", OverlapReranker(), 3, threshold=0.3)
+
+    row = bench_retrieval(index, glossary, config, ITEMS)
 
     assert row["hit_at_k"] == 1.0
+    assert row["responde_dentro"] == 1.0
     assert row["abstencao_fora"] == 1.0
     assert row["rerank_p50_s"] >= 0
     assert to_markdown([row]).startswith("| configuracao |")
 
 
-def test_bench_without_reranker_uses_rrf_order(index, glossary):
-    items = [
-        EvalItem(
-            id="a",
-            pergunta="Quais estipes retirar no desbaste da touceira?",
-            escopo="dentro",
-            topico="manejo",
-            fontes_esperadas=["manual-manejo"],
-        ),
-        EvalItem(id="b", pergunta="Qual o preço do dólar?", escopo="fora", topico="x"),
+def test_search_attaches_dense_similarity(index):
+    results = index.search("desbaste da touceira estipes", k=5)
+    scores = [r.document.metadata["dense_score"] for r in results]
+    assert all(-1.0 <= s <= 1.0 for s in scores)
+    assert max(scores) == results_top_dense(results)
+
+
+def results_top_dense(results):
+    best = max(results, key=lambda r: r.document.metadata["dense_score"])
+    assert best.document.metadata["section"] == "Desbaste da touceira"
+    return best.document.metadata["dense_score"]
+
+
+def test_dense_gate_keeps_rrf_order_and_abstains_off_topic(index, glossary):
+    gate = DenseScoreGate()
+    on_topic = index.search("desbaste da touceira estipes", k=5)
+    off_topic = index.search("preço do dólar hoje", k=5)
+
+    ranked = gate.rerank("q", on_topic, top_n=3)
+
+    assert [r.document for r in ranked] == [r.document for r in on_topic[:3]]
+    assert max(r.score for r in ranked) > max(r.score for r in gate.rerank("q", off_topic, top_n=3))
+
+
+def test_bench_with_dense_gate_and_threshold_suggestion(index, glossary):
+    rows = [
+        bench_retrieval(
+            index, glossary, BenchConfig(DENSE_CONFIG_NAME, DenseScoreGate(), 5, t), ITEMS
+        )
+        for t in (0.0, 0.3, 0.99)
     ]
 
-    row = bench_retrieval(index, glossary, BenchConfig("sem reranker", None, 0), items)
+    assert rows[0]["abstencao_fora"] == 0.0  # sem limiar, nunca recusa
+    assert rows[2]["responde_dentro"] == 0.0  # limiar alto demais, recusa tudo
+    best = suggest_dense_threshold(rows, DENSE_CONFIG_NAME)
+    assert best["limiar"] == 0.3
+    assert best["hit_at_k"] == 1.0 and best["abstencao_fora"] == 1.0
 
-    assert row["hit_at_k"] == 1.0
-    assert row["abstencao_fora"] == "n/a"
-    assert row["candidatos"] == "-"
+
+def test_default_settings_use_dense_gate_without_loading_models():
+    from rag_acai.config import Settings
+    from rag_acai.service import make_relevance
+
+    reranker, threshold = make_relevance(Settings(_env_file=None))
+
+    assert isinstance(reranker, DenseScoreGate)
+    assert threshold == Settings(_env_file=None).min_dense_score
+
+
+def test_medir_command_runs_dense_sweep_and_suggests(index, monkeypatch, tmp_path, capsys):
+    import shutil
+
+    import rag_acai.cli as cli
+    import rag_acai.service as service
+    from rag_acai.config import PROJECT_ROOT
+
+    (tmp_path / "eval").mkdir()
+    shutil.copy(PROJECT_ROOT / "eval" / "perguntas.yaml", tmp_path / "eval" / "perguntas.yaml")
+    monkeypatch.setattr(cli, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(service, "make_index", lambda settings: index)
+
+    code = cli.main(
+        ["medir", "--rerankers", "nenhum", "--limiares-densos", "0,0.3", "--limite", "4"]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Limiar denso sugerido: MIN_DENSE_SCORE=0.3" in out
+    assert list((tmp_path / "eval" / "resultados").glob("latencia-*.md"))

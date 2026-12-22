@@ -19,6 +19,23 @@ class Reranker(Protocol):
     ) -> list[ScoredDocument]: ...
 
 
+class DenseScoreGate:
+    """Sem reranker: mantém a ordem da fusão RRF e usa a similaridade densa como relevância.
+
+    Na medição em CPU, a ordem do RRF teve hit@k e MRR maiores que o reranker e custa zero.
+    O que o reranker dava de graça era o score para abster fora do escopo; aqui esse papel
+    fica com o cosseno entre a pergunta e o trecho, calibrado com `rag-acai medir`.
+    """
+
+    def rerank(
+        self, query: str, docs: Sequence[ScoredDocument], top_n: int
+    ) -> list[ScoredDocument]:
+        return [
+            ScoredDocument(d.document, float(d.document.metadata.get("dense_score", 0.0)))
+            for d in docs[:top_n]
+        ]
+
+
 def sigmoid(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-x))
 
