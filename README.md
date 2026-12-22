@@ -24,7 +24,7 @@ uma decisão de campo, prefere não responder a responder errado.
 graph TD;
     start([pergunta]) --> retrieve
     retrieve["retrieve<br/>busca híbrida no Qdrant<br/>(vetor denso + BM25, fusão RRF)"] --> rerank
-    rerank["rerank (porteiro)<br/>top 5 na ordem do RRF; o bge-reranker<br/>pontua só os 2 primeiros para decidir"] -.->|porteiro acima do limiar| generate
+    rerank["rerank (porteiro)<br/>top 5 na ordem do RRF; o bge-reranker<br/>pontua só os 3 primeiros para decidir"] -.->|porteiro acima do limiar| generate
     rerank -.->|nada relevante, ainda pode tentar| rewrite
     rerank -.->|nada relevante, sem tentativas| abstain
     rewrite["rewrite<br/>LLM troca termo regional por técnico"] --> retrieve
@@ -42,7 +42,7 @@ graph TD;
    sinônimos de [`data/glossario.yaml`](data/glossario.yaml): "moita" puxa "touceira" e
    "perfilhos". É barato, editável e não depende de LLM.
 4. **Relevância (porteiro).** Os 5 primeiros da fusão RRF vão para o LLM, na ordem do RRF.
-   Antes, um reranker cross-encoder (bge-reranker-v2-m3 em INT8) pontua só os 2 primeiros
+   Antes, um reranker cross-encoder (bge-reranker-v2-m3 em INT8) pontua só os 3 primeiros
    trechos: se nenhum passa do limiar, o sistema diz que não sabe. É o que separa as
    perguntas fora do escopo, a uma fração do custo de reordenar tudo. A história dessa
    escolha está em [Latência na CPU](#latência-na-cpu).
@@ -59,7 +59,7 @@ graph TD;
 | LangGraph em vez de CrewAI | O fluxo é fixo (buscar, checar, responder ou abster). Um grafo de estados dá controle, novas tentativas e rastreio. Vários agentes com papéis só deixariam um RAG menos previsível. |
 | Busca híbrida | Embedding tropeça em nome próprio e termo exato ("Euterpe precatoria", "BRS Pará"). BM25 pega esses casos. |
 | Ordem do RRF, sem reordenar | Medido num notebook com CPU, a ordem da fusão RRF achou a fonte certa em mais perguntas que o reranker (hit@k 0,944 contra 0,833). |
-| Reranker só como porteiro | O cosseno denso não separou as perguntas fora do escopo; o reranker separou. Pontuar só os 2 primeiros trechos guarda essa decisão sem pagar o rerank completo. |
+| Reranker só como porteiro | O cosseno denso não separou as perguntas fora do escopo; o reranker separou. Pontuar só os 3 primeiros trechos guarda essa decisão por 1 s, contra 3,2 s do rerank completo. |
 | Modelos locais em ONNX (fastembed) | Embeddings e BM25 (e o reranker, se ligado) rodam em CPU, sem GPU e sem chave. Só a geração usa LLM. |
 | Qdrant embutido | Roda gravando em arquivo, sem Docker. Com `QDRANT_URL` usa um servidor. |
 | LLM por `init_chat_model` | Troca de provedor só pela variável `LLM_MODEL` (OpenAI, Anthropic, Ollama local etc.). |
@@ -215,11 +215,35 @@ denso joga fora um sexto das legítimas. O reranker recusa 90% das de fora e res
 das de dentro, mas custa 2,9 s e piora a ordem.
 
 **Quarta rodada: reranker só como porteiro.** As duas metades boas juntas: a ordem é a do
-RRF, e o reranker pontua só os primeiros trechos para decidir se responde. O tempo do
-reranker cresce com o número de pares (cerca de 0,35 s por par nesse notebook), então
-pontuar 1 ou 2 trechos deve custar uma fração dos 2,9 s. O padrão ficou em 2 trechos;
-os números desta rodada entram aqui depois de rodar `rag-acai medir`, que compara
-porteiro com 1, 2 e 3 trechos, rerank completo e limiar denso.
+RRF, e o reranker pontua só os primeiros trechos para decidir se responde. Todas as linhas
+com limiar 0,3 no score do reranker:
+
+| Configuração | Rerank p50 | Rerank p95 | hit@k | MRR | Responde dentro | Abstenção fora |
+| --- | --- | --- | --- | --- | --- | --- |
+| RRF + limiar denso 0,84 | 0 s | 0 s | 0,889 | 0,856 | 0,972 | 0,4 |
+| porteiro, 1 trecho | 0,27 s | 0,43 s | 0,694 | 0,681 | 0,750 | 0,9 |
+| porteiro, 2 trechos | 0,56 s | 0,87 s | 0,722 | 0,708 | 0,778 | 0,9 |
+| porteiro, 3 trechos | 1,02 s | 1,54 s | 0,778 | 0,750 | 0,833 | 0,9 |
+| rerank completo, 8 trechos | 3,20 s | 5,55 s | 0,833 | 0,801 | 0,889 | 0,9 |
+
+O tempo caiu como previsto: cerca de 0,3 s por trecho pontuado. Todas as configurações com
+reranker recusaram 9 das 10 perguntas de fora. O preço apareceu dentro do escopo: quando o
+trecho que o reranker aprovaria está mais abaixo na lista do RRF, o porteiro não chega até
+ele e recusa uma pergunta legítima. Cada trecho a mais recupera parte dessas perguntas.
+
+O padrão ficou em **3 trechos**: 1,0 s por pergunta (1,5 s no p95) com a mesma recusa fora
+do escopo do rerank completo, que leva 3,2 s. A diferença que sobra são 2 perguntas
+legítimas em 36.
+
+**Próximo ajuste: o limiar do porteiro.** O 0,3 foi calibrado para o rerank completo, que
+vê 8 trechos. Com 3, um limiar mais baixo pode recuperar as perguntas recusadas sem deixar
+passar as de fora, já que o reranker dá notas muito baixas a trechos sem relação com a
+pergunta. O `medir` agora testa vários limiares do reranker numa só passada (sem pontuar
+de novo) e grava num arquivo quais perguntas cada configuração recusou dentro do escopo e
+respondeu fora dele.
+
+São só 10 perguntas fora do escopo, então 0,9 é 9 de 10: uma pergunta muda a taxa em 10
+pontos. Ampliar esse conjunto está no roteiro.
 
 Tudo é configurável no `.env`:
 
@@ -227,7 +251,7 @@ Tudo é configurável no `.env`:
 | --- | --- | --- |
 | `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3-int8` | `nenhum` desliga o reranker e usa o limiar denso. |
 | `RERANKER_MODE` | `porteiro` | `completo` reordena os `RERANK_CANDIDATES` primeiros trechos em vez de só pontuar os primeiros. |
-| `GATE_K` | `2` | Quantos trechos o porteiro pontua. |
+| `GATE_K` | `3` | Quantos trechos o porteiro pontua. |
 | `MIN_RELEVANCE` | `0.3` | Limiar do reranker (score 0..1), nos dois modos. |
 | `MIN_DENSE_SCORE` | `0.80` | Limiar de cosseno, só com `RERANKER_MODEL=nenhum`. |
 | `RERANKER_THREADS` | `4` | Threads do reranker; 4 foi o mais rápido no notebook de referência. |
@@ -238,15 +262,16 @@ Tudo é configurável no `.env`:
 ### Como medir na sua máquina
 
 ```bash
-rag-acai medir                       # porteiro 1, 2 e 3, rerank completo e limiar denso
-rag-acai medir --no-completo         # pula o rerank completo, que é o mais lento
+rag-acai medir                       # porteiro 1, 2 e 3, rerank completo e limiar denso, 4 limiares do reranker
+rag-acai medir --no-completo --porteiro 3 --limiares-reranker 0.02,0.05,0.1,0.2,0.3
 rag-acai medir --rerankers BAAI/bge-reranker-v2-m3-int8 --threads 2,4,8 --porteiro 2
 ```
 
 O `medir` roda as perguntas só até o reranker, sem chamar o LLM, e grava em
 `eval/resultados/latencia-*.md` uma tabela com tempo de busca e de rerank (p50 e p95),
-hit@k, MRR, `responde_dentro` e abstenção fora do escopo para cada configuração, e termina
-com o limiar denso sugerido.
+hit@k, MRR, `responde_dentro` e abstenção fora do escopo para cada configuração e limiar,
+e termina com o limiar denso sugerido. Ao lado, `latencia-*-erros.json` lista, para cada
+linha, as perguntas do escopo que foram recusadas e as de fora que foram respondidas.
 
 O `avaliar` também mostra o progresso pergunta a pergunta e registra no resumo a latência
 total (p50 e p95) e o p50 de cada etapa do grafo: `retrieve`, `rerank`, `rewrite` e `generate`.
@@ -288,8 +313,9 @@ tests/
 ## Roteiro
 
 - [x] MVP: açaí, texto, citação e abstenção
-- [x] Medir a latência na CPU e trocar o rerank completo pelo porteiro
-- [ ] Medir o porteiro com os manuais e rodar a avaliação completa
+- [x] Medir a latência na CPU e trocar o rerank completo pelo porteiro (1 s por pergunta)
+- [ ] Calibrar o limiar do porteiro e rodar a avaliação completa com o LLM
+- [ ] Ampliar as perguntas fora do escopo (hoje são 10)
 - [ ] Conferir as respostas de referência e ativar `context_recall` no Ragas
 - [ ] Voz: transcrição com Whisper na entrada e síntese de fala na saída
 - [ ] Canal: WhatsApp Cloud API chamando `/perguntar`

@@ -68,7 +68,7 @@ def _medir(args: argparse.Namespace) -> int:
         DENSE_CONFIG_NAME,
         NO_RERANKER,
         BenchConfig,
-        bench_retrieval,
+        bench_sweep,
         suggest_dense_threshold,
         to_markdown,
     )
@@ -92,19 +92,23 @@ def _medir(args: argparse.Namespace) -> int:
     threads: list[int | None] = numbers(args.threads) or [s.reranker_threads]
     dense_thresholds = numbers(args.limiares_densos, float) or [s.min_dense_score]
     gate_ks = numbers(args.porteiro)
+    rerank_thresholds = numbers(args.limiares_reranker, float) or [s.min_relevance]
 
-    def run(config: BenchConfig) -> None:
-        row = bench_retrieval(
-            index, glossary, config, items, retrieve_k=s.retrieve_k, top_n=s.rerank_top_n
+    def run(config: BenchConfig, thresholds: list[float]) -> None:
+        new_rows, new_misses = bench_sweep(
+            index, glossary, config, items, thresholds, s.retrieve_k, s.rerank_top_n
         )
-        print(json.dumps(row, ensure_ascii=False), flush=True)
-        rows.append(row)
+        for row in new_rows:
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+        rows.extend(new_rows)
+        misses.extend(new_misses)
 
     rows: list[dict] = []
+    misses: list[dict] = []
     for model in (m.strip() for m in args.rerankers.split(",") if m.strip()):
         if model == NO_RERANKER:
-            for t in dense_thresholds:
-                run(BenchConfig(DENSE_CONFIG_NAME, DenseScoreGate(), s.rerank_candidates, t))
+            config = BenchConfig(DENSE_CONFIG_NAME, DenseScoreGate(), s.rerank_candidates)
+            run(config, dense_thresholds)
             continue
         for n_threads in threads:
             reranker = FastEmbedReranker(model, batch_size=s.rerank_batch_size, threads=n_threads)
@@ -113,22 +117,13 @@ def _medir(args: argparse.Namespace) -> int:
                 for k in gate_ks:
                     gate = RerankerGate(reranker, k)
                     name = f"porteiro {k}: {model}"
-                    run(
-                        BenchConfig(
-                            name,
-                            gate,
-                            s.rerank_candidates,
-                            s.min_relevance,
-                            chars,
-                            n_threads or "padrão",
-                        )
+                    config = BenchConfig(
+                        name, gate, s.rerank_candidates, 0.0, chars, n_threads or "padrão"
                     )
+                    run(config, rerank_thresholds)
                 for n in candidates if args.completo else []:
-                    run(
-                        BenchConfig(
-                            model, reranker, n, s.min_relevance, chars, n_threads or "padrão"
-                        )
-                    )
+                    config = BenchConfig(model, reranker, n, 0.0, chars, n_threads or "padrão")
+                    run(config, rerank_thresholds)
             del reranker  # libera a memória antes de carregar o próximo modelo
             gc.collect()
 
@@ -144,6 +139,11 @@ def _medir(args: argparse.Namespace) -> int:
     out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     (out / f"latencia-{stamp}.md").write_text(table + "\n", encoding="utf-8")
+    # Quais perguntas cada configuração recusou dentro do escopo ou respondeu fora dele.
+    (out / f"latencia-{stamp}-erros.json").write_text(
+        json.dumps(misses, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    print(f"\nPerguntas erradas por configuração: {out / f'latencia-{stamp}-erros.json'}")
     return 0
 
 
@@ -195,6 +195,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--candidatos", default="", help="candidatos do rerank completo, ex.: 6,8,12")
     p.add_argument("--max-chars", default="", help="corte de cada trecho antes do reranker")
     p.add_argument("--threads", default="", help="threads do reranker, ex.: 2,4,8")
+    p.add_argument(
+        "--limiares-reranker",
+        default="0.05,0.1,0.2,0.3",
+        help="limiares do score do reranker (0..1), testados numa só passada",
+    )
     p.add_argument(
         "--limiares-densos",
         default="0.82,0.84,0.86",

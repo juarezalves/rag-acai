@@ -270,3 +270,24 @@ def test_medir_compares_gate_with_full_rerank(index, monkeypatch, tmp_path, caps
     assert code == 0
     assert "porteiro 1: fake" in out and "porteiro 2: fake" in out
     assert "| fake |" in out  # linha do rerank completo
+    assert list((tmp_path / "eval" / "resultados").glob("latencia-*-erros.json"))
+
+
+def test_sweep_reuses_one_pass_for_all_thresholds(index, glossary):
+    from rag_acai.evaluation.bench import bench_sweep
+
+    spy = SpyReranker()
+    rows, misses = bench_sweep(
+        index, glossary, BenchConfig("spy", spy, 3), ITEMS, thresholds=[0.0, 0.3, 0.99]
+    )
+
+    assert len(spy.seen) == len(ITEMS) + 1  # uma passada (mais o aquecimento)
+    assert [r["limiar"] for r in rows] == [0.0, 0.3, 0.99]
+    assert misses[0]["respondidas_fora"] == ["b"]  # sem limiar, responde até o dólar
+    assert misses[1] == {
+        "configuracao": "spy",
+        "limiar": 0.3,
+        "recusadas_dentro": [],
+        "respondidas_fora": [],
+    }
+    assert misses[2]["recusadas_dentro"] == ["a"]

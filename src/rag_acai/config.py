@@ -39,7 +39,9 @@ class Settings(BaseSettings):
     # trechos (mais lento). RERANKER_MODEL=nenhum desliga e usa o limiar no cosseno denso.
     reranker_model: str = "BAAI/bge-reranker-v2-m3-int8"
     reranker_mode: Literal["porteiro", "completo"] = "porteiro"
-    gate_k: int = 2
+    # 3 trechos: 1,0 s p50 e 1,5 s p95 no notebook de referência, respondendo 83% das
+    # perguntas do escopo e recusando 90% das de fora (1 trecho: 0,3 s e 75%; 2: 0,6 s e 78%).
+    gate_k: int = 3
     # 4 threads foi o mais rápido no notebook de referência: 2,6 s, contra 4,4 s com 2
     # e 3,3 s com 8.
     reranker_threads: int | None = 4
