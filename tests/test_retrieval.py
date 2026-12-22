@@ -17,6 +17,15 @@ def test_project_glossary_loads():
     assert "perfilhos" in g.synonyms_for("quantos pés deixo na touceira")
 
 
+def test_project_glossary_covers_questions_the_gate_refused():
+    """q05 e q27 do conjunto de avaliação foram recusadas pelo porteiro na medição."""
+    g = Glossary.from_yaml(PROJECT_ROOT / "data" / "glossario.yaml")
+    q05 = g.synonyms_for("Qual pé eu corto primeiro quando vou fazer o desbaste da moita?")
+    q27 = g.synonyms_for("Apareceram manchas nas folhas das mudas no viveiro, o que pode ser?")
+    assert {"estipe", "touceira"} <= set(q05)
+    assert "doença" in q27
+
+
 def test_hybrid_search_ranks_relevant_chunk_first(index):
     results = index.search("como escolher sementes para mudas", k=3)
     assert results[0].document.metadata["section"] == "Escolha das sementes"

@@ -7,7 +7,7 @@
 
 grupos:
   - [touceira, moita, perfilhos, rebrotas]
-  - [estipe, tronco, caule, pé de açaí]
+  - [estipe, estipes, tronco, caule, pé, pés, pé de açaí]
   - [cacho, infrutescência, penca]
   - [peconha, peconheiro, subida na palmeira]
   - [desbaste, raleamento, eliminação de estipes]
@@ -20,7 +20,7 @@ grupos:
   - [viveiro, sementeira, canteiro]
   - [adubação, adubo, fertilização, fertilizante]
   - [praga, pragas, inseto, broca]
-  - [doença, doenças, fungo, antracnose]
+  - [doença, doenças, fungo, antracnose, mancha, manchas, folha manchada]
   - [colheita, apanha, coleta dos cachos]
   - [rasa, paneiro, lata]
   - [batedor, batedeira, despolpadeira]

@@ -257,6 +257,27 @@ ainda separa. A 0,05 o porteiro responde 34 das 36 perguntas do escopo e recusa 
 9 de 10 de fora. O padrão ficou em `GATE_MIN_RELEVANCE=0.05`, o maior limiar com esse
 resultado, para sobrar margem contra perguntas de fora. O rerank completo continua com 0,3.
 
+**O que sobrou de erro.** O arquivo de erros do `medir` mostra as mesmas três perguntas
+em quase todas as linhas:
+
+- **q05**, "Qual pé eu corto primeiro quando vou fazer o desbaste da moita?": só jeito de
+  falar do produtor ("pé", "moita"). O glossário já trocava "moita" por "touceira" na busca
+  por palavra-chave, mas não tinha "pé". Agora tem "pé" e "pés" como sinônimos de "estipe".
+- **q27**, "Apareceram manchas nas folhas das mudas no viveiro, o que pode ser?": descreve o
+  sintoma, e os manuais falam da doença. O glossário ganhou "mancha" e "manchas" ligadas a
+  "doença", "fungo" e "antracnose".
+- **f07**, "Qual a dose de glifosato por litro para limpar o açaizal?": a única pergunta de
+  fora que passa. Os manuais falam muito de limpeza do açaizal, então os trechos parecem
+  relevantes até para o reranker. Aqui entra a segunda trava: o prompt proíbe inventar dose
+  e manda procurar a assistência técnica.
+
+O `medir` para no rerank e não usa o LLM. No grafo completo, uma pergunta recusada ainda
+passa pela reescrita (o LLM troca o termo regional pelo técnico e busca de novo), e uma
+pergunta como a f07 ainda passa pela regra do prompt e pela validação de citação. Por isso
+os 94% de respostas daqui são um piso. Os 90% de recusa podem subir, com o "não sei" do LLM,
+ou cair, se a reescrita aproximar dos manuais uma pergunta de fora. O número final sai do
+`rag-acai avaliar`.
+
 ### Onde chegou
 
 Do começo ao fim, no mesmo notebook só com CPU:
