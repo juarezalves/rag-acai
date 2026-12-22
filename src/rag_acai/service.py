@@ -88,11 +88,18 @@ def make_relevance(settings: Settings):
 
 
 @lru_cache
+def get_index() -> HybridIndex:
+    """Um índice por processo. O Qdrant local trava a pasta: um segundo cliente no mesmo
+    caminho falha, então o grafo e o Ragas usam este mesmo objeto."""
+    return make_index(get_settings())
+
+
+@lru_cache
 def get_graph():
     settings = get_settings()
     reranker, threshold = make_relevance(settings)
     deps = RagDeps(
-        index=make_index(settings),
+        index=get_index(),
         reranker=reranker,
         glossary=Glossary.from_yaml(settings.glossary_file),
         llm=make_llm(settings),

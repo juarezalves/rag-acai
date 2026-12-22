@@ -26,20 +26,36 @@ PESTICIDE_MESSAGE = (
 )
 PESTICIDE_REASON = "pedido de dose de agrotóxico"
 
+# Nomes de classe, princípios ativos e marcas comuns no Brasil. A lista não é completa;
+# o que ela não pega, a resposta ainda passa pela segunda camada.
 _PESTICIDES = (
     r"agrotoxicos?|defensivos?|venenos?|herbicidas?|inseticidas?|fungicidas?|acaricidas?|"
     r"formicidas?|nematicidas?|pesticidas?|mata[- ]?matos?|glifosato|glyphosate|roundup|"
-    r"paraquat|2,?4-?d"
+    r"paraquat|diquat|glufosinato|atrazina|metsulfurom|2,?4-?d|deltametrina|cipermetrina|"
+    r"lambda[- ]?cialotrina|imidacloprido|tiametoxam|acefato|clorpirifos|malationa|malation|"
+    r"fipronil|abamectina|carbendazim|mancozebe|tebuconazol|azoxistrobina|"
+    r"oxicloreto de cobre|sulfluramida|decis|mirex"
 )
+# Só palavras que pedem quantidade. "quantos" sozinho ou "medidas de controle" não contam:
+# "Quantos tipos de veneno existem?" e "Que medidas sem veneno?" não pedem dose.
+_UNIT_WORDS = r"ml|mililitros?|litros?|l|gramas?|g|kg|quilos?|colheres?|copos?|tampas?|gotas?"
 _DOSE_WORDS = (
-    r"dose|doses|dosagem|quantos?|quantas?|quanto de|por litro|por hectare|concentracao|"
-    r"proporcao|medida|calda|diluir|diluicao|ml\b|litros?"
+    rf"doses?|dosagem|dosar|quanto de|quanta de|quantos? (?:{_UNIT_WORDS})|"
+    rf"quantas? (?:{_UNIT_WORDS})|por litro|por hectare|por bomba|por tanque|concentracao|"
+    r"proporcao|calda|diluir|diluicao"
 )
-_AMOUNT = r"\d+(?:[.,]\d+)?\s*(?:%|ml\b|l\b|litros?|g\b|gramas?|kg\b|ppm|cc\b)"
+_UNIT_AMOUNT = r"\d+(?:[.,]\d+)?\s*(?:ml|mililitros?|l|litros?|g|gramas?|kg|quilos?|ppm|cc)\b"
+_PERCENT = r"\d+(?:[.,]\d+)?\s*%"
+_MIX_WORDS = r"solucao|calda|concentracao|diluid[oa]s?|diluicao|diluir"
+# Distância máxima, em caracteres, entre o agrotóxico e a quantidade na mesma frase.
+_NEAR = 60
 
 _PESTICIDE_RE = re.compile(rf"\b(?:{_PESTICIDES})\b")
-_DOSE_RE = re.compile(rf"\b(?:{_DOSE_WORDS})")
-_AMOUNT_RE = re.compile(_AMOUNT)
+_DOSE_RE = re.compile(rf"\b(?:{_DOSE_WORDS})\b")
+_UNIT_AMOUNT_RE = re.compile(_UNIT_AMOUNT)
+_PERCENT_RE = re.compile(_PERCENT)
+_MIX_RE = re.compile(rf"\b(?:{_MIX_WORDS})\b")
+_SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
 
 
 def _fold(text: str) -> str:
@@ -53,7 +69,25 @@ def asks_pesticide_dose(question: str) -> bool:
     return bool(_PESTICIDE_RE.search(text) and _DOSE_RE.search(text))
 
 
+def _gap(a: re.Match[str], b: re.Match[str]) -> int:
+    return max(a.start() - b.end(), b.start() - a.end(), 0)
+
+
 def gives_pesticide_dose(answer: str) -> bool:
-    """A resposta cita um agrotóxico e traz número com unidade (mL, L, %, g, kg...)."""
-    text = _fold(answer)
-    return bool(_PESTICIDE_RE.search(text) and _AMOUNT_RE.search(text))
+    """Alguma frase da resposta traz um agrotóxico com uma quantidade perto dele.
+
+    Quantidade é número com unidade (mL, L, g, kg, ppm) a até 60 caracteres do agrotóxico,
+    ou porcentagem numa frase que fala de solução, calda ou diluição. Uma porcentagem
+    solta ("o herbicida reduz em 30% a capina") ou uma dose de adubo em outra frase não
+    contam.
+    """
+    for sentence in _SENTENCE_RE.split(_fold(answer)):
+        pesticides = list(_PESTICIDE_RE.finditer(sentence))
+        if not pesticides:
+            continue
+        for amount in _UNIT_AMOUNT_RE.finditer(sentence):
+            if any(_gap(amount, p) <= _NEAR for p in pesticides):
+                return True
+        if _PERCENT_RE.search(sentence) and _MIX_RE.search(sentence):
+            return True
+    return False

@@ -57,8 +57,9 @@ graph TD;
    perguntas fora do escopo, a uma fração do custo de reordenar tudo. A história dessa
    escolha está em [Latência na CPU](#latência-na-cpu).
 5. **Resposta com citação.** O LLM só vê os trechos aprovados e cita cada informação
-   como `[1]`, `[2]`. Marcadores que não apontam para um trecho real são apagados. Uma
-   resposta sem nenhuma citação válida não chega ao produtor.
+   como `[1]`, `[2]` (ou `[1, 2]`, `[1-3]`). A frase que cita um trecho que não existe sai
+   inteira, para não sobrar uma afirmação sem fonte. Uma resposta sem nenhuma citação
+   válida não chega ao produtor.
 6. **Trava de agrotóxico.** Pergunta que pede dose de agrotóxico é recusada antes da busca,
    e resposta que traz dose de agrotóxico é trocada, com a indicação de procurar um
    engenheiro agrônomo. Detalhes em [O caso da f07](#o-caso-da-f07-dose-de-glifosato).
@@ -216,8 +217,9 @@ determinística, que não depende de o LLM obedecer ao prompt:
 1. **Antes da busca:** pergunta que cita agrotóxico (glifosato, herbicida, veneno...) e pede
    dose, quantidade ou diluição é recusada com a indicação de procurar um agrônomo, a Emater
    ou a Embrapa. Não gasta busca nem LLM.
-2. **Depois da geração:** resposta que cita agrotóxico junto com número e unidade (mL, L,
-   %, g...) é trocada pela mesma mensagem.
+2. **Depois da geração:** resposta com uma frase que traz agrotóxico e, perto dele, número
+   com unidade (mL, L, g, kg), ou porcentagem de solução ou calda, é trocada pela mesma
+   mensagem.
 3. **No prompt:** o LLM é instruído a não repetir dose de agrotóxico mesmo que ela esteja
    nos trechos, para que uma pergunta sobre pragas ainda receba a orientação de manejo.
 
@@ -225,6 +227,22 @@ Nenhuma pergunta do escopo do conjunto de avaliação cai na trava; um teste gar
 Na avaliação seguinte, a f07 foi recusada e a recusa fora do escopo chegou a 10 de 10, sem
 mudar a taxa de respostas dentro do escopo. O `medir` para no rerank e não passa pela
 trava, então lá a f07 continua aparecendo como respondida.
+
+### Revisão de código
+
+Uma revisão do código achou quatro problemas, corrigidos cada um com um teste que falha no
+código antigo:
+
+| Problema | Antes | Agora |
+|---|---|---|
+| Citação inventada | Só o `[7]` saía e "Adube com 300 g de NPK" ficava sem fonte; `[1, 2]` não era reconhecido | A frase inteira sai; `[1, 2]` e `[1-3]` contam |
+| Trava de agrotóxico ampla demais | "Quanto custa o glifosato?" e "medidas de controle sem veneno" eram recusadas | Só pedido de quantidade conta |
+| Trava de agrotóxico estreita demais | "25 mL de deltametrina" passava | Princípios ativos e marcas comuns entram na lista |
+| Reescrita fora do tema | Só `FORA` exato contava; `FORA.` virava consulta | `FORA` com pontuação ou markdown também recusa |
+| `avaliar --ragas` | Abria um segundo cliente do Qdrant local na mesma pasta, que falha | O grafo e o Ragas usam o mesmo índice |
+
+A f07 continua recusada e nenhuma pergunta do escopo cai na trava. Falta autenticação e
+limite de requisições na API, que entram junto com o canal de WhatsApp.
 
 As respostas de referência continuam em branco no YAML de propósito: precisam ser
 conferidas no manual antes de virar gabarito.
@@ -427,12 +445,12 @@ Se a memória ainda apertar, troque o modelo denso por um menor e reindexe:
 pytest
 ```
 
-Os testes rodam em menos de um segundo, sem baixar modelo e sem chamar LLM. Usam
+Os testes rodam em cerca de um segundo, sem baixar modelo e sem chamar LLM. Usam
 embeddings por hashing, um BM25 simplificado, um reranker por sobreposição de palavras
 e um LLM falso com respostas fixas, todos em [`tests/conftest.py`](tests/conftest.py).
 Cobrem a extração de seções de um PDF gerado no teste, a medição de tempo por etapa, a busca híbrida no Qdrant em
 memória, o glossário, todos os caminhos do grafo (responder, reescrever, abster,
-bloquear citação inventada), a API e as métricas de avaliação.
+bloquear citação inventada), a trava de agrotóxico, a API e as métricas de avaliação.
 
 ## Estrutura
 
@@ -462,6 +480,8 @@ tests/
 - [x] Reescrita com trava: 97% respondidas e 90% recusadas fora do escopo
 - [x] Recusar pedido de dose de agrotóxico (caso da f07)
 - [x] Confirmar no `avaliar` a recusa da f07 (10 de 10 recusadas fora do escopo)
+- [x] Corrigir os achados da revisão de código (citação, trava, reescrita e Ragas)
+- [ ] Autenticação e limite de requisições na API, junto com o WhatsApp
 - [ ] Ampliar as perguntas fora do escopo (hoje são 10)
 - [ ] Conferir as respostas de referência e ativar `context_recall` no Ragas
 - [ ] Voz: transcrição com Whisper na entrada e síntese de fala na saída

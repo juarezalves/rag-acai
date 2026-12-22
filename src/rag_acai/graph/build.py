@@ -13,6 +13,7 @@ um caminho previsível e auditável do que um agente escolhendo ferramentas.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -105,6 +106,19 @@ def _text(message) -> str:
     return "".join(part.get("text", "") for part in content if isinstance(part, dict))
 
 
+def _is_off_topic(line: str) -> bool:
+    """A reescrita respondeu FORA, mesmo com pontuação ou markdown em volta.
+
+    Aceita "FORA", "FORA.", "**FORA**" e "FORA - não é sobre açaí". Só a palavra em
+    maiúsculas abre a frase, para "Fora da safra, como manejar?" seguir como consulta;
+    a linha que é só a palavra conta em qualquer caixa.
+    """
+    words = re.sub(r"[^\w\s]", " ", line).split()
+    if not words:
+        return False
+    return words[0] == OFF_TOPIC_TOKEN or (len(words) == 1 and words[0].upper() == OFF_TOPIC_TOKEN)
+
+
 def build_graph(deps: RagDeps):
     def guard(state: RagState) -> RagState:
         if asks_pesticide_dose(state["question"]):
@@ -139,7 +153,7 @@ def build_graph(deps: RagDeps):
         text = _text(msg).strip()
         new_query = text.splitlines()[0].strip() if text else state["question"]
         update: RagState = {"query": new_query, "attempts": state.get("attempts", 0) + 1}
-        if new_query.upper() == OFF_TOPIC_TOKEN:
+        if _is_off_topic(new_query):
             # O LLM julgou a pergunta fora do tema (ou uma tentativa de mudar as regras):
             # recusa direto, sem buscar de novo com uma consulta inventada.
             update["abstain_reason"] = "reescrita julgou a pergunta fora do tema"

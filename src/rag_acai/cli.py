@@ -47,7 +47,7 @@ def _perguntar(args: argparse.Namespace) -> int:
 
 def _avaliar(args: argparse.Namespace) -> int:
     from rag_acai.evaluation.run import ragas_scores, run_eval
-    from rag_acai.service import get_graph, make_index, make_llm
+    from rag_acai.service import get_graph, get_index, make_llm
 
     out = run_eval(
         get_graph(), PROJECT_ROOT / "eval" / "perguntas.yaml", PROJECT_ROOT / "eval" / "resultados"
@@ -55,7 +55,7 @@ def _avaliar(args: argparse.Namespace) -> int:
     summary = out["summary"]
     if args.ragas:
         s = get_settings()
-        summary |= ragas_scores(out["results"], make_llm(s), make_index(s).dense)
+        summary |= ragas_scores(out["results"], make_llm(s), get_index().dense)
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0
 
