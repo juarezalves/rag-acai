@@ -5,13 +5,14 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore")
 
     # Dados
     sources_file: Path = PROJECT_ROOT / "data" / "sources.yaml"
@@ -49,4 +50,7 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    # Exporta o .env para o ambiente: as chaves dos provedores (OPENAI_API_KEY etc.)
+    # são lidas pelos SDKs direto de os.environ, não pelo Settings.
+    load_dotenv(PROJECT_ROOT / ".env", override=False)
     return Settings()
