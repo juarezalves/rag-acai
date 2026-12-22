@@ -23,6 +23,7 @@ class ItemResult:
     answer: str = ""
     contexts: list[str] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)  # segundos por etapa do grafo
+    abstain_reason: str = ""  # por que o grafo recusou, quando recusou
 
 
 STAGES = ("retrieve", "rerank", "rewrite", "generate")
@@ -44,7 +45,7 @@ def reciprocal_rank(expected: list[str], ranked: list[str]) -> float:
     return 0.0
 
 
-def summarize(results: list[ItemResult]) -> dict[str, float]:
+def summarize(results: list[ItemResult]) -> dict:
     inside = [r for r in results if r.item.escopo == "dentro"]
     outside = [r for r in results if r.item.escopo == "fora"]
 
@@ -57,6 +58,11 @@ def summarize(results: list[ItemResult]) -> dict[str, float]:
     cited = [s for r in answered_inside for s in r.cited_sources]
     cited_ok = sum(s in r.item.fontes_esperadas for r in answered_inside for s in r.cited_sources)
     latencies = [r.latency_s for r in results]
+    refusal_reasons: dict[str, int] = {}
+    for r in inside:
+        if r.status == "abstained":
+            reason = r.abstain_reason or "sem motivo registrado"
+            refusal_reasons[reason] = refusal_reasons.get(reason, 0) + 1
 
     return {
         "perguntas": len(results),
@@ -65,6 +71,8 @@ def summarize(results: list[ItemResult]) -> dict[str, float]:
         "taxa_resposta_dentro": ratio(len(answered_inside), len(inside)),
         "taxa_abstencao_fora": ratio(sum(r.status == "abstained" for r in outside), len(outside)),
         "citacao_na_fonte_esperada": ratio(cited_ok, len(cited)),
+        # Recusas dentro do escopo por motivo: limiar, reescrita, modelo ou citação.
+        "recusas_dentro_por_motivo": refusal_reasons,
         "latencia_p50_s": percentile(latencies, 0.5),
         "latencia_p95_s": percentile(latencies, 0.95),
         **{

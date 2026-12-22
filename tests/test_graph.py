@@ -92,7 +92,9 @@ def test_rewrite_that_flags_off_topic_abstains_without_second_search(make_graph)
     assert state["timings"].get("retrieve", 0) > 0 and "generate" not in state["timings"]
 
 
-def test_rewrite_is_off_by_default():
+def test_rewrite_is_on_by_default_with_off_topic_guard():
     from rag_acai.config import Settings
+    from rag_acai.graph.prompts import OFF_TOPIC_TOKEN, REWRITE_SYSTEM
 
-    assert Settings(_env_file=None).max_rewrites == 0
+    assert Settings(_env_file=None).max_rewrites == 1
+    assert OFF_TOPIC_TOKEN in REWRITE_SYSTEM

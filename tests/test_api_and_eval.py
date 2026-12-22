@@ -86,4 +86,21 @@ def test_run_eval_end_to_end_with_fakes(make_graph, tmp_path):
 
     assert out["summary"]["hit_at_k"] == 1.0
     assert out["summary"]["taxa_abstencao_fora"] == 1.0
+    assert out["summary"]["recusas_dentro_por_motivo"] == {}
+    reasons = [r.abstain_reason for r in out["results"]]
+    assert reasons == ["", "nenhum trecho passou do limiar de relevância"]
     assert list((tmp_path / "resultados").glob("avaliacao-*.json"))
+
+
+def test_summary_counts_in_scope_refusals_by_reason():
+    from rag_acai.evaluation.dataset import EvalItem
+
+    item = EvalItem(id="a", pergunta="x?", escopo="dentro", topico="t", fontes_esperadas=["s1"])
+    results = [
+        ItemResult(
+            item, "abstained", ["s1"], [], 1.0, abstain_reason="resposta sem citação válida"
+        ),
+        ItemResult(item, "abstained", [], [], 1.0, abstain_reason="resposta sem citação válida"),
+        ItemResult(item, "answered", ["s1"], ["s1"], 1.0),
+    ]
+    assert summarize(results)["recusas_dentro_por_motivo"] == {"resposta sem citação válida": 2}

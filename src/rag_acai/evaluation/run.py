@@ -28,6 +28,7 @@ def run_item(graph, item: EvalItem) -> ItemResult:
         answer=state.get("answer", ""),
         contexts=[d.document.page_content for d in context],
         timings=state.get("timings", {}),
+        abstain_reason=state.get("abstain_reason", "") if state["status"] == "abstained" else "",
     )
 
 
@@ -38,13 +39,14 @@ def run_eval(graph, dataset_file: Path, out_dir: Path | None = None) -> dict:
         result = run_item(graph, item)
         stages = " ".join(f"{k}={v:.1f}s" for k, v in result.timings.items())
         log.info(
-            "[%d/%d] %s %s em %.1fs (%s)",
+            "[%d/%d] %s %s em %.1fs (%s)%s",
             i,
             len(items),
             item.id,
             result.status,
             result.latency_s,
             stages,
+            f" motivo: {result.abstain_reason}" if result.abstain_reason else "",
         )
         results.append(result)
     summary = summarize(results)
@@ -59,6 +61,7 @@ def run_eval(graph, dataset_file: Path, out_dir: Path | None = None) -> dict:
                     "pergunta": r.item.pergunta,
                     "escopo": r.item.escopo,
                     "status": r.status,
+                    "motivo_da_recusa": r.abstain_reason,
                     "fontes_no_contexto": r.context_sources,
                     "fontes_citadas": r.cited_sources,
                     "resposta": r.answer,
