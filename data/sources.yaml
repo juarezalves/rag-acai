@@ -1,0 +1,107 @@
+# Manuais técnicos públicos da Embrapa sobre açaí usados como base de conhecimento.
+#
+# Os PDFs NÃO ficam no repositório. Rode `rag-acai baixar` para baixá-los dos
+# repositórios oficiais da Embrapa (Infoteca-e e Alice) para data/raw/.
+#
+# Licença: o repositório Infoteca-e declara seu conteúdo sob
+# Creative Commons BY-NC-ND 4.0 (atribuição, uso não comercial, sem derivações).
+# Por isso este projeto só aponta para as fontes, cita autor e página em cada
+# resposta e não redistribui os arquivos. `licenca_conferida: true` indica que a
+# licença foi lida na página do item.
+
+fontes:
+  - id: embrapa-ap-2012-guia-pratico-manejo-acaizais
+    titulo: Guia prático de manejo de açaizais para produção de frutos (2ª ed.)
+    autores: [José Antonio Leite de Queiroz, Silas Mochiutti]
+    ano: 2012
+    unidade: Embrapa Amapá
+    tipo: cartilha
+    temas: [manejo, várzea, colheita]
+    pagina_item: https://www.infoteca.cnptia.embrapa.br/handle/doc/964364
+    pdf: https://www.infoteca.cnptia.embrapa.br/infoteca/bitstream/doc/964364/1/CPAFAP2012Guiapraticodemanejoacaizais.pdf
+    licenca: CC BY-NC-ND 4.0
+    licenca_conferida: true
+
+  - id: embrapa-cpatu-2005-sistema-producao-acai
+    titulo: "Açaí (Sistemas de Produção, 4)"
+    autores: [Oscar Lameira Nogueira, Francisco José Câmara Figueirêdo, Antonio Agostinho Müller]
+    ano: 2005
+    unidade: Embrapa Amazônia Oriental
+    tipo: sistema de produção
+    temas: [clima, solos, mudas, plantio, manejo, pragas, colheita, pós-colheita, custos]
+    pagina_item: https://www.infoteca.cnptia.embrapa.br/handle/doc/408196
+    pdf: https://www.infoteca.cnptia.embrapa.br/infoteca/bitstream/doc/408196/1/SISTEMAPROD4ONLINE.pdf
+    licenca: CC BY-NC-ND 4.0 (declarada para todo o repositório Infoteca-e)
+    licenca_conferida: false
+
+  - id: embrapa-ap-2001-cultivo-acaizeiros
+    titulo: Cultivo de açaizeiros e manejo de açaizais para produção de frutos (Documentos, 30)
+    autores: [José Antônio Leite de Queiroz, Silas Mochiutti]
+    ano: 2001
+    unidade: Embrapa Amapá
+    tipo: documentos
+    temas: [mudas, plantio, terra firme, várzea, manejo, resíduos]
+    pagina_item: https://www.infoteca.cnptia.embrapa.br/handle/doc/346787
+    pdf: https://www.infoteca.cnptia.embrapa.br/infoteca/bitstream/doc/346787/1/CPAFAP2001Cultivoacaizeros.pdf
+    licenca: CC BY-NC-ND 4.0 (declarada para todo o repositório Infoteca-e)
+    licenca_conferida: false
+
+  - id: embrapa-cpatu-2000-acaizal-tecnica-manejo
+    titulo: "Açaizal: técnica de manejo"
+    autores: [O. L. Nogueira, A. K. O. Homma]
+    ano: 2000
+    unidade: Embrapa Amazônia Oriental
+    tipo: folder
+    temas: [manejo, várzea]
+    pagina_item: https://www.infoteca.cnptia.embrapa.br/handle/doc/404191
+    pdf: https://www.infoteca.cnptia.embrapa.br/infoteca/bitstream/doc/404191/1/fd530001.pdf
+    licenca: CC BY-NC-ND 4.0
+    licenca_conferida: true
+
+  - id: embrapa-cpatu-2004-manejo-acaizais-nativos
+    titulo: Manejo de açaizais nativos
+    autores: []
+    ano: 2004
+    unidade: Embrapa Amazônia Oriental
+    tipo: folder
+    temas: [manejo, várzea]
+    pagina_item: https://www.infoteca.cnptia.embrapa.br/handle/doc/406145
+    pdf: https://www.infoteca.cnptia.embrapa.br/infoteca/bitstream/doc/406145/1/Manejo-de-acaizais-nativos.pdf
+    licenca: CC BY-NC-ND 4.0
+    licenca_conferida: true
+
+  - id: embrapa-cpatu-2017-manejo-acaizais-nativos-frutos
+    titulo: Manejo de açaizais nativos para produção de frutos (Tecnologia em números, 3)
+    autores: []
+    ano: 2017
+    unidade: Embrapa Amazônia Oriental
+    tipo: folder
+    temas: [manejo, várzea, produtividade]
+    pagina_item: https://www.infoteca.cnptia.embrapa.br/handle/doc/1074591
+    pdf: https://www.infoteca.cnptia.embrapa.br/infoteca/bitstream/doc/1074591/1/TecnumerosmanejoacaizalWEB.pdf
+    licenca: CC BY-NC-ND 4.0
+    licenca_conferida: true
+
+  - id: embrapa-ac-2023-mudas-acaizeiro-solteiro
+    titulo: Recomendações técnicas para a produção de mudas de açaizeiro-solteiro (Comunicado Técnico, 207)
+    autores: [Romeu de Carvalho Andrade Neto, Aureny Maria Pereira Lunz, Sônia Regina Nogueira]
+    ano: 2023
+    unidade: Embrapa Acre
+    tipo: comunicado técnico
+    temas: [mudas, sementes, viveiro, substrato, adubação, pragas]
+    pagina_item: https://www.infoteca.cnptia.embrapa.br/handle/doc/1158692
+    pdf: https://www.infoteca.cnptia.embrapa.br/infoteca/bitstream/doc/1158692/1/27614.pdf
+    licenca: CC BY-NC-ND 4.0 (declarada para todo o repositório Infoteca-e)
+    licenca_conferida: false
+
+  - id: embrapa-cpatu-cultivo-manejo-acaizeiro
+    titulo: Cultivo e manejo do açaizeiro para produção de frutos
+    autores: [Maria do Socorro Padilha de Oliveira, João Tomé de Farias Neto, José Antônio Leite de Queiroz]
+    ano: null  # o PDF não traz o ano; as referências mais recentes são de 2013
+    unidade: Embrapa Amazônia Oriental
+    tipo: artigo técnico
+    temas: [mercado, botânica, terra firme, irrigação, manejo, várzea]
+    pagina_item: null
+    pdf: https://www.alice.cnptia.embrapa.br/alice/bitstream/doc/994953/1/CULTIVO20.pdf
+    licenca: conferir no repositório Alice
+    licenca_conferida: false

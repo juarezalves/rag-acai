@@ -1,0 +1,14 @@
+# Dados baixados e índice: não redistribuímos os PDFs da Embrapa (CC BY-NC-ND)
+data/raw/
+data/qdrant/
+eval/resultados/
+
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/

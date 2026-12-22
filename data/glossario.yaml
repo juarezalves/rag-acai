@@ -1,0 +1,27 @@
+# Termos regionais e sinônimos usados por produtores, ribeirinhos e manuais.
+# A expansão de consulta acrescenta os sinônimos à pergunta antes da busca por
+# palavra-chave, para que "touceira" encontre trechos que falam em "perfilhos".
+#
+# Formato: cada grupo é uma lista de termos equivalentes para fins de busca.
+# Edite à vontade: é a forma mais barata de melhorar o recall sem reindexar.
+
+grupos:
+  - [touceira, moita, perfilhos, rebrotas]
+  - [estipe, tronco, caule, pé de açaí]
+  - [cacho, infrutescência, penca]
+  - [peconha, peconheiro, subida na palmeira]
+  - [desbaste, raleamento, eliminação de estipes]
+  - [roçagem, roço, limpeza do açaizal, capina]
+  - [açaí-solteiro, açaí solteiro, euterpe precatoria]
+  - [açaí-de-touceira, açaí de touceira, euterpe oleracea]
+  - [várzea, área alagada, beira de rio]
+  - [terra firme, área de terra firme, área não alagável]
+  - [muda, mudas, plântula]
+  - [viveiro, sementeira, canteiro]
+  - [adubação, adubo, fertilização, fertilizante]
+  - [praga, pragas, inseto, broca]
+  - [doença, doenças, fungo, antracnose]
+  - [colheita, apanha, coleta dos cachos]
+  - [rasa, paneiro, lata]
+  - [batedor, batedeira, despolpadeira]
+  - [palmito, extração de palmito]

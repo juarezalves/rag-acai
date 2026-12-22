@@ -1,0 +1,147 @@
+"""Grafo LangGraph: buscar, reordenar, checar se achou fonte, responder ou dizer que não sabe.
+
+    START -> retrieve -> rerank -> grade --(relevante)--> generate --(citou fonte)--> END
+                ^                    |                        |
+                |               (fraco, ainda                 +--(sem fonte válida)--+
+                |                pode tentar)                                        |
+                +------ rewrite <----+                                               v
+                                     +--(fraco, sem tentativas)------------------> abstain -> END
+
+O fluxo é fixo de propósito: num RAG para quem toma decisão no campo, é melhor
+um caminho previsível e auditável do que um agente escolhendo ferramentas.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal, TypedDict
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.graph import END, START, StateGraph
+
+from rag_acai.graph.citations import (
+    Citation,
+    format_context,
+    is_abstention,
+    validate_citations,
+)
+from rag_acai.graph.prompts import (
+    ABSTAIN_MESSAGE,
+    ANSWER_SYSTEM,
+    ANSWER_USER,
+    REWRITE_SYSTEM,
+)
+from rag_acai.retrieval.query_expansion import Glossary
+from rag_acai.retrieval.rerank import Reranker
+from rag_acai.retrieval.store import HybridIndex, ScoredDocument
+
+Status = Literal["answered", "abstained"]
+
+
+class RagState(TypedDict, total=False):
+    question: str
+    query: str
+    sparse_query: str
+    candidates: list[ScoredDocument]
+    context: list[ScoredDocument]
+    top_score: float
+    attempts: int
+    answer: str
+    citations: list[Citation]
+    status: Status
+    abstain_reason: str
+
+
+@dataclass
+class RagDeps:
+    index: HybridIndex
+    reranker: Reranker
+    glossary: Glossary
+    llm: BaseChatModel
+    retrieve_k: int = 30
+    rerank_top_n: int = 5
+    min_relevance: float = 0.3
+    max_rewrites: int = 1
+
+
+def _text(message) -> str:
+    content = message.content
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content if isinstance(part, dict))
+
+
+def build_graph(deps: RagDeps):
+    def retrieve(state: RagState) -> RagState:
+        query = state.get("query") or state["question"]
+        sparse_query = deps.glossary.expand(query)
+        candidates = deps.index.search(query, sparse_query=sparse_query, k=deps.retrieve_k)
+        return {"query": query, "sparse_query": sparse_query, "candidates": candidates}
+
+    def rerank(state: RagState) -> RagState:
+        ranked = deps.reranker.rerank(state["query"], state["candidates"], deps.rerank_top_n)
+        context = [d for d in ranked if d.score >= deps.min_relevance]
+        top = ranked[0].score if ranked else 0.0
+        return {"context": context, "top_score": top}
+
+    def grade(state: RagState) -> Literal["generate", "rewrite", "abstain"]:
+        if state["context"]:
+            return "generate"
+        if state.get("attempts", 0) < deps.max_rewrites:
+            return "rewrite"
+        return "abstain"
+
+    def rewrite(state: RagState) -> RagState:
+        msg = deps.llm.invoke([SystemMessage(REWRITE_SYSTEM), HumanMessage(state["question"])])
+        new_query = _text(msg).strip().splitlines()[0] if _text(msg).strip() else state["question"]
+        return {"query": new_query, "attempts": state.get("attempts", 0) + 1}
+
+    def generate(state: RagState) -> RagState:
+        context = state["context"]
+        msg = deps.llm.invoke(
+            [
+                SystemMessage(ANSWER_SYSTEM),
+                HumanMessage(
+                    ANSWER_USER.format(context=format_context(context), question=state["question"])
+                ),
+            ]
+        )
+        raw = _text(msg).strip()
+        if is_abstention(raw):
+            return {
+                "status": "abstained",
+                "abstain_reason": "modelo não achou resposta nos trechos",
+            }
+        answer, citations = validate_citations(raw, context)
+        if not citations:
+            # Resposta sem nenhuma fonte válida não chega ao produtor.
+            return {"status": "abstained", "abstain_reason": "resposta sem citação válida"}
+        return {"answer": answer, "citations": citations, "status": "answered"}
+
+    def after_generate(state: RagState) -> Literal["abstain", "__end__"]:
+        return "abstain" if state.get("status") == "abstained" else END
+
+    def abstain(state: RagState) -> RagState:
+        reason = state.get("abstain_reason") or "nenhum trecho passou do limiar de relevância"
+        return {
+            "answer": ABSTAIN_MESSAGE,
+            "citations": [],
+            "status": "abstained",
+            "abstain_reason": reason,
+        }
+
+    graph = StateGraph(RagState)
+    graph.add_node("retrieve", retrieve)
+    graph.add_node("rerank", rerank)
+    graph.add_node("rewrite", rewrite)
+    graph.add_node("generate", generate)
+    graph.add_node("abstain", abstain)
+
+    graph.add_edge(START, "retrieve")
+    graph.add_edge("retrieve", "rerank")
+    graph.add_conditional_edges("rerank", grade, ["generate", "rewrite", "abstain"])
+    graph.add_edge("rewrite", "retrieve")
+    graph.add_conditional_edges("generate", after_generate, ["abstain", END])
+    graph.add_edge("abstain", END)
+    return graph.compile()

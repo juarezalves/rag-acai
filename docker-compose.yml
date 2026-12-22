@@ -1,0 +1,13 @@
+# Opcional: Qdrant como servidor (com painel em http://localhost:6333/dashboard).
+# Sem isto o projeto usa o Qdrant embutido, gravando em data/qdrant/.
+# Para usar: docker compose up -d e QDRANT_URL=http://localhost:6333 no .env
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+volumes:
+  qdrant_data:
