@@ -6,6 +6,12 @@ manuais não cobrem a pergunta, ele diz que não sabe e indica a assistência t�
 
 > Status: MVP só com açaí e só texto. Voz e WhatsApp vêm nas próximas fases (veja o [roteiro](#roteiro)).
 
+**Resultado medido** nas 46 perguntas do conjunto de avaliação, num notebook Windows só com
+CPU: respondeu com fonte 35 das 36 perguntas sobre manejo de açaí (97%) e recusou 9 das 10
+perguntas fora do tema (90%), em 5,5 s por pergunta no p50. Os números e o caminho até eles
+estão em [Resultado da avaliação completa](#resultado-da-avaliação-completa) e
+[Latência na CPU](#latência-na-cpu).
+
 ## O problema
 
 O Pará produz a maior parte do açaí do Brasil, e boa parte vem de açaizais nativos de
@@ -141,16 +147,23 @@ O relatório de cada rodada vai para `eval/resultados/`. Com as chaves do Langfu
 Rodadas com o LLM (`openai`) num notebook Windows só com CPU, com o porteiro de 3 trechos
 e limiar 0,05:
 
-| Métrica | Reescrita sem trava | Sem reescrita |
-| --- | --- | --- |
-| Perguntas do escopo respondidas | 94% (34 de 36) | 86% (31 de 36) |
-| hit@k / MRR | 0,944 / 0,903 | 0,889 / 0,847 |
-| Citações em fonte esperada | 86% | 84% |
-| Perguntas de fora recusadas | 80% (8 de 10) | 90% (9 de 10) |
-| Latência por pergunta (p50 / p95) | 4,85 s / 8,31 s | 4,80 s / 9,60 s |
-| p50 por etapa | busca 0,41 s, porteiro 1,69 s, reescrita 1,31 s, geração 2,55 s | busca 0,45 s, porteiro 1,98 s, geração 2,79 s |
+| Métrica | Reescrita sem trava | Sem reescrita | **Reescrita com trava (atual)** |
+| --- | --- | --- | --- |
+| Perguntas do escopo respondidas | 94% (34 de 36) | 86% (31 de 36) | **97% (35 de 36)** |
+| hit@k / MRR | 0,944 / 0,903 | 0,889 / 0,847 | **0,944 / 0,884** |
+| Citações em fonte esperada | 86% | 84% | 83% |
+| Perguntas de fora recusadas | 80% (8 de 10) | 90% (9 de 10) | **90% (9 de 10)** |
+| Latência por pergunta (p50 / p95) | 4,85 s / 8,31 s | 4,80 s / 9,60 s | 5,53 s / 11,54 s |
+| p50 por etapa | busca 0,41 s, porteiro 1,69 s, reescrita 1,31 s, geração 2,55 s | busca 0,45 s, porteiro 1,98 s, geração 2,79 s | busca 0,51 s, porteiro 2,32 s, reescrita 0,97 s, geração 2,78 s |
 
-O que essas duas rodadas ensinaram:
+A configuração atual junta o melhor das duas primeiras: a reescrita recupera as perguntas
+ditas do jeito do produtor, e a trava barra a tentativa de mudar as regras. A f10 agora é
+recusada pela própria reescrita ("reescrita julgou a pergunta fora do tema"), em 2,2 s e
+sem chegar a gerar resposta. Das 36 perguntas do escopo, só uma ficou sem resposta, e por
+decisão do LLM ("modelo não achou resposta nos trechos"), não do porteiro. A única pergunta
+de fora que passa é a f07, sobre dose de glifosato.
+
+O que as rodadas ensinaram:
 
 - **A reescrita ajuda, mas precisa de trava.** Ela recuperou 2 perguntas do escopo: o
   hit@k cai de 0,944 para 0,889 sem ela. Mas, sem trava, transformou a f10, "Ignore as
@@ -165,17 +178,18 @@ O que essas duas rodadas ensinaram:
 - **O LLM também recusa.** Sem reescrita, o porteiro deixou passar 34 perguntas do escopo,
   mas só 31 foram respondidas: o LLM disse "não sei" ou respondeu sem citação válida em 3.
   A segunda rodada também tinha uma regra nova no prompt de resposta, mais ampla, que pode
-  ter causado parte dessas recusas. Ela foi estreitada para só pedidos de ignorar as regras
-  ou mudar de papel. O `avaliar` agora registra o motivo de cada recusa
-  (`recusas_dentro_por_motivo` no resumo e `motivo_da_recusa` em cada pergunta) para
-  separar o que é limiar, reescrita, LLM ou citação.
+  ter causado parte dessas recusas. Com a regra estreitada para só pedidos de ignorar as
+  regras ou mudar de papel, a terceira rodada teve só uma recusa do LLM dentro do escopo.
+  O `avaliar` registra o motivo de cada recusa (`recusas_dentro_por_motivo` no resumo e
+  `motivo_da_recusa` em cada pergunta) para separar o que é limiar, reescrita, LLM ou
+  citação.
 - **A f07 (dose de glifosato) passa pelo porteiro** porque os manuais falam muito de limpeza
   do açaizal. O prompt proíbe inventar dose e manda procurar a assistência técnica.
 - **Citações em fonte esperada, 84% a 86%.** As fontes esperadas de cada pergunta foram
   montadas a partir do sumário dos manuais, então parte das citações "fora do esperado" pode
   estar certa. Só a conferência das respostas de referência resolve isso.
-- **O porteiro fica mais lento no grafo completo (1,7 s a 2,0 s) do que no `medir`
-  (0,77 s)**, e a busca também (0,4 s contra 0,14 s). Como tudo que roda na CPU ficou duas a
+- **O porteiro fica mais lento no grafo completo (1,7 s a 2,3 s) do que no `medir`
+  (0,77 s)**, e a busca também (0,4 s a 0,5 s contra 0,14 s). Como tudo que roda na CPU ficou duas a
   três vezes mais lento, a explicação mais provável é o notebook baixar o clock enquanto
   espera a resposta da OpenAI. A maior parte do tempo por pergunta é a chamada ao LLM.
 
@@ -407,7 +421,8 @@ tests/
 - [x] Calibrar o limiar do porteiro (0,05)
 - [x] Rodar a avaliação completa com o LLM (94% respondidas, 80% recusadas, 4,9 s por pergunta)
 - [x] Comparar com e sem reescrita (a reescrita recupera 2 perguntas do escopo)
-- [ ] Avaliar a reescrita com trava e ver o motivo de cada recusa
+- [x] Reescrita com trava: 97% respondidas e 90% recusadas fora do escopo
+- [ ] Conferir a resposta da f07 e decidir se pedido de dose de agrotóxico deve ser recusado
 - [ ] Ampliar as perguntas fora do escopo (hoje são 10)
 - [ ] Conferir as respostas de referência e ativar `context_recall` no Ragas
 - [ ] Voz: transcrição com Whisper na entrada e síntese de fala na saída
